@@ -17,7 +17,15 @@ class Pn532Hsu {
   // present. Returns false when there is no card or the PN532 did not answer.
   bool readPassiveTargetId(uint8_t* uid, uint8_t& uidLen, uint16_t timeoutMs = 1000);
 
+  // Reads the NDEF message from the NTAG (Type 2) card found by the last readPassiveTargetId.
+  // Returns the message length copied into out, kNdefNone if the tag holds no NDEF message,
+  // or kNdefReadError if reading failed (e.g. the tag was pulled away mid-read).
+  static constexpr int kNdefNone = -1;
+  static constexpr int kNdefReadError = -2;
+  int readNdefMessage(uint8_t* out, size_t maxLen);
+
  private:
+  bool ntagRead16(uint8_t page, uint8_t* out16);
   void wakeup();
   bool samConfig();
   bool setPassiveRetries();

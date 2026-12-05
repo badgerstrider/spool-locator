@@ -8,6 +8,7 @@ constexpr uint8_t kCmdGetFirmwareVersion = 0x02;
 constexpr uint8_t kCmdSamConfiguration = 0x14;
 constexpr uint8_t kCmdRfConfiguration = 0x32;
 constexpr uint8_t kCmdInListPassiveTarget = 0x4A;
+constexpr uint8_t kCmdInDataExchange = 0x40;
 }  // namespace
 
 Pn532Hsu::Pn532Hsu(HardwareSerial& serial, int rxPin, int txPin, uint32_t baud)
@@ -68,6 +69,78 @@ bool Pn532Hsu::readPassiveTargetId(uint8_t* uid, uint8_t& uidLen, uint16_t timeo
   memcpy(uid, &buf[6], idLen);
   uidLen = idLen;
   return true;
+}
+
+bool Pn532Hsu::ntagRead16(uint8_t page, uint8_t* out16) {
+  // InDataExchange to target 1 with the NTAG READ command (0x30): returns 4 pages = 16 bytes.
+  const uint8_t params[] = {0x01, 0x30, page};
+  if (!sendCommand(kCmdInDataExchange, params, sizeof(params), 500)) {
+    return false;
+  }
+  uint8_t buf[20];
+  const int n = readResponse(kCmdInDataExchange, buf, sizeof(buf), 500);
+  if (n < 17 || (buf[0] & 0x3F) != 0) {  // buf[0] is the PN532 status byte
+    return false;
+  }
+  memcpy(out16, &buf[1], 16);
+  return true;
+}
+
+int Pn532Hsu::readNdefMessage(uint8_t* out, size_t maxLen) {
+  // NTAG user memory starts at page 4 and holds a sequence of TLV blocks.
+  uint8_t mem[528];
+  size_t have = 0;
+  auto ensure = [&](size_t needed) -> bool {
+    while (have < needed) {
+      if (have + 16 > sizeof(mem)) {
+        return false;
+      }
+      if (!ntagRead16(static_cast<uint8_t>(4 + have / 4), mem + have)) {
+        return false;
+      }
+      have += 16;
+    }
+    return true;
+  };
+
+  size_t pos = 0;
+  while (pos < sizeof(mem)) {
+    if (!ensure(pos + 1)) {
+      return kNdefReadError;
+    }
+    const uint8_t type = mem[pos];
+    if (type == 0x00) {  // NULL TLV
+      ++pos;
+      continue;
+    }
+    if (type == 0xFE) {  // terminator: no NDEF message found
+      return kNdefNone;
+    }
+    if (!ensure(pos + 2)) {
+      return kNdefReadError;
+    }
+    size_t len = mem[pos + 1];
+    size_t header = 2;
+    if (len == 0xFF) {  // 3-byte length format
+      if (!ensure(pos + 4)) {
+        return kNdefReadError;
+      }
+      len = (static_cast<size_t>(mem[pos + 2]) << 8) | mem[pos + 3];
+      header = 4;
+    }
+    if (type == 0x03) {  // NDEF message TLV
+      if (len == 0) {
+        return kNdefNone;
+      }
+      if (len > maxLen || !ensure(pos + header + len)) {
+        return kNdefReadError;
+      }
+      memcpy(out, mem + pos + header, len);
+      return static_cast<int>(len);
+    }
+    pos += header + len;  // skip lock/memory control or proprietary TLVs
+  }
+  return kNdefNone;
 }
 
 void Pn532Hsu::wakeup() {

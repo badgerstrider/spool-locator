@@ -317,6 +317,164 @@ Lookup findSpoolByUid(const String& uid, SpoolMatch& match) {
   return result;
 }
 
+Lookup getSpoolById(long spoolId, SpoolMatch& match) {
+  HTTPClient http;
+  http.useHTTP10(true);
+  http.setTimeout(kHttpTimeoutMs);
+  const String url = settings.spoolmanUrl + "/api/v1/spool/" + String(spoolId);
+  if (!http.begin(url)) {
+    return Lookup::Error;
+  }
+  const int code = http.GET();
+  if (code == 404) {
+    http.end();
+    return Lookup::NotFound;
+  }
+  if (code != 200) {
+    Serial.printf("[spoolman] GET %s failed: %d %s\n", url.c_str(), code,
+                  code < 0 ? http.errorToString(code).c_str() : "");
+    http.end();
+    return Lookup::Error;
+  }
+
+  StaticJsonDocument<64> filter;
+  filter["id"] = true;
+  filter["location"] = true;
+  StaticJsonDocument<256> doc;
+  const DeserializationError err =
+      deserializeJson(doc, http.getStream(), DeserializationOption::Filter(filter));
+  http.end();
+  if (err) {
+    Serial.printf("[spoolman] JSON parse error: %s\n", err.c_str());
+    return Lookup::Error;
+  }
+  match.id = doc["id"] | -1;
+  match.location = String(doc["location"] | "");
+  return match.id >= 0 ? Lookup::Found : Lookup::Error;
+}
+
+// ---------------------------------------------------------------- spool ID written on the tag
+
+String bytesToText(const uint8_t* data, size_t len) {
+  String out;
+  out.reserve(len);
+  for (size_t i = 0; i < len; ++i) {
+    const char c = static_cast<char>(data[i]);
+    out += (c >= 32 && c < 127) ? c : ' ';
+  }
+  return out;
+}
+
+long digitsAt(const String& s, int i) {
+  long value = 0;
+  int count = 0;
+  while (i < static_cast<int>(s.length()) && isdigit(static_cast<unsigned char>(s[i])) && count < 9) {
+    value = value * 10 + (s[i] - '0');
+    ++i;
+    ++count;
+  }
+  return count > 0 ? value : -1;
+}
+
+// Accepts: "web+spoolman:s-4" (Spoolman label format), ".../spool/show/4", "spool_id": 4 in JSON,
+// or text that is just the number ("4", "spool:4", "spool 4", "#4").
+long extractSpoolId(String text) {
+  text.trim();
+  String lower = text;
+  lower.toLowerCase();
+  int i;
+  if ((i = lower.indexOf("spoolman:s-")) >= 0) {
+    return digitsAt(text, i + 11);
+  }
+  if ((i = lower.indexOf("/spool/show/")) >= 0) {
+    return digitsAt(text, i + 12);
+  }
+  if ((i = lower.indexOf("\"spool_id\"")) >= 0) {
+    i += 10;
+    while (i < static_cast<int>(text.length()) &&
+           (text[i] == ' ' || text[i] == ':' || text[i] == '"')) {
+      ++i;
+    }
+    return digitsAt(text, i);
+  }
+
+  static const char* prefixes[] = {"spoolman:", "spool:", "spool #", "spool", "#"};
+  for (const char* prefix : prefixes) {
+    if (lower.startsWith(prefix)) {
+      text = text.substring(strlen(prefix));
+      text.trim();
+      break;
+    }
+  }
+  if (text.length() == 0 || text.length() > 9) {
+    return -1;
+  }
+  for (size_t k = 0; k < text.length(); ++k) {
+    if (!isdigit(static_cast<unsigned char>(text[k]))) {
+      return -1;
+    }
+  }
+  return digitsAt(text, 0);
+}
+
+// Walks the NDEF records and returns the first spool ID found, or -1.
+long spoolIdFromNdef(const uint8_t* msg, int len) {
+  int p = 0;
+  while (p < len) {
+    const uint8_t header = msg[p++];
+    const bool messageEnd = header & 0x40;
+    const bool shortRecord = header & 0x10;
+    const bool hasIdLength = header & 0x08;
+    const uint8_t tnf = header & 0x07;
+
+    if (p >= len) break;
+    const uint8_t typeLen = msg[p++];
+    uint32_t payloadLen = 0;
+    if (shortRecord) {
+      if (p >= len) break;
+      payloadLen = msg[p++];
+    } else {
+      if (p + 4 > len) break;
+      payloadLen = (static_cast<uint32_t>(msg[p]) << 24) | (static_cast<uint32_t>(msg[p + 1]) << 16) |
+                   (static_cast<uint32_t>(msg[p + 2]) << 8) | msg[p + 3];
+      p += 4;
+    }
+    uint8_t idLen = 0;
+    if (hasIdLength) {
+      if (p >= len) break;
+      idLen = msg[p++];
+    }
+    if (static_cast<uint32_t>(p) + typeLen + idLen + payloadLen > static_cast<uint32_t>(len)) break;
+
+    const String type = bytesToText(msg + p, typeLen);
+    p += typeLen + idLen;
+    const uint8_t* payload = msg + p;
+    p += payloadLen;
+
+    String text;
+    if (tnf == 0x01 && type == "T" && payloadLen > 0) {  // Text record: skip status + language code
+      const uint8_t langLen = payload[0] & 0x3F;
+      if (1u + langLen <= payloadLen) {
+        text = bytesToText(payload + 1 + langLen, payloadLen - 1 - langLen);
+      }
+    } else if (tnf == 0x01 && type == "U" && payloadLen > 0) {  // URI record: skip prefix code
+      text = bytesToText(payload + 1, payloadLen - 1);
+    } else {
+      text = bytesToText(payload, payloadLen);
+    }
+
+    long id = extractSpoolId(text);
+    if (id <= 0 && tnf == 0x03) {  // absolute-URI record keeps the URI in the type field
+      id = extractSpoolId(type);
+    }
+    if (id > 0) {
+      return id;
+    }
+    if (messageEnd) break;
+  }
+  return -1;
+}
+
 bool setSpoolLocation(int spoolId) {
   HTTPClient http;
   http.setTimeout(kHttpTimeoutMs);
@@ -340,8 +498,12 @@ bool setSpoolLocation(int spoolId) {
   return code == 200;
 }
 
-void handleTag(const String& uid) {
-  Serial.printf("[tag] UID=%s\n", uid.c_str());
+void handleTag(const String& uid, long taggedSpoolId) {
+  if (taggedSpoolId > 0) {
+    Serial.printf("[tag] UID=%s spool ID on tag=%ld\n", uid.c_str(), taggedSpoolId);
+  } else {
+    Serial.printf("[tag] UID=%s (no spool ID on tag, matching by UID)\n", uid.c_str());
+  }
   if (WiFi.status() != WL_CONNECTED) {
     Serial.println("[tag] no Wi-Fi, ignoring");
     signalError();
@@ -350,15 +512,19 @@ void handleTag(const String& uid) {
 
   signalWorking();
   SpoolMatch match;
-  const Lookup result = findSpoolByUid(uid, match);
+  const Lookup result =
+      taggedSpoolId > 0 ? getSpoolById(taggedSpoolId, match) : findSpoolByUid(uid, match);
 
   if (result == Lookup::Error) {
     signalError();
     return;
   }
   if (result == Lookup::NotFound) {
-    Serial.printf("[tag] no spool in Spoolman has card UID %s (add it to the spool's Card UIDs field)\n",
-                  uid.c_str());
+    if (taggedSpoolId > 0) {
+      Serial.printf("[tag] tag says spool #%ld but Spoolman has no such spool\n", taggedSpoolId);
+    } else {
+      Serial.printf("[tag] no spool ID on the tag and no spool has card UID %s\n", uid.c_str());
+    }
     signalUnknownTag();
     return;
   }
@@ -420,9 +586,17 @@ void loop() {
     const String hex = uidToHex(uid, uidLen);
     const bool sameTagStillThere = hex == lastUid && millis() - lastUidHandledMs < kSameTagRetryMs;
     if (!sameTagStillThere) {
-      handleTag(hex);
-      lastUid = hex;
-      lastUidHandledMs = millis();
+      static uint8_t ndef[512];
+      const int ndefLen = nfc.readNdefMessage(ndef, sizeof(ndef));
+      if (ndefLen == Pn532Hsu::kNdefReadError) {
+        // Tag moved away mid-read: try again on the next poll instead of guessing by UID.
+        Serial.println("[tag] couldn't read tag contents, hold it still");
+      } else {
+        const long spoolId = ndefLen > 0 ? spoolIdFromNdef(ndef, ndefLen) : -1;
+        handleTag(hex, spoolId);
+        lastUid = hex;
+        lastUidHandledMs = millis();
+      }
     }
   } else if (missCount < kRemovedAfterMisses) {
     if (++missCount >= kRemovedAfterMisses) {

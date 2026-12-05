@@ -4,7 +4,18 @@ When you tap a spool's NFC tag on the reader, Spoolman moves that spool to the r
 
 ## How it finds the spool
 
-The reader looks up the tag's UID in Spoolman's **Card UIDs** custom field (`card_uids`). The paxx12 SpoolLink integration uses this same field, so a tag already linked through SpoolLink or the Filament Manager works here with no extra setup. To link a tag by hand, paste the UID from the serial log (e.g. `048C67B1780000`) into that spool's Card UIDs field. Use uppercase hex with no separators, and separate multiple UIDs with commas.
+**1. Spool ID written on the tag (preferred).** The reader reads the tag's NDEF records and looks for a Spoolman spool ID. Any of these work:
+
+| Written on the tag | Example |
+|---|---|
+| Spoolman label format (recommended) | `web+spoolman:s-4` |
+| Spoolman spool URL | `http://10.10.12.5:7912/spool/show/4` |
+| Just the number | `4` |
+| JSON field | `{"spool_id": 4}` |
+
+To write one with a phone, open **NFC Tools** → **Write** → **Add a record** → **Text**, enter `web+spoolman:s-4` (with your spool's number), and tap the tag. Use the spool ID shown in Spoolman. If the tag also holds OpenSpool data for the printer, add the text record as an extra record and keep the OpenSpool record first.
+
+**2. Tag UID (fallback).** If the tag has no spool ID, the reader looks up its UID in Spoolman's **Card UIDs** custom field (`card_uids`), the same field paxx12 SpoolLink uses. This only works if every tag has a unique UID. Some cheap NTAG clones share one UID, so write spool IDs on those.
 
 Then it sends `PATCH /api/v1/spool/{id}` with `{"location": "<this reader's location>"}`.
 
