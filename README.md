@@ -2,8 +2,6 @@
 
 When you tap a spool's NFC tag on the reader, Spoolman moves that spool to the reader's location (for example "Drybox 1" or "Shelf A"). Each reader gets its own location, the same way each printer reader gets its own feeder channel.
 
-It uses the same hardware and wiring as the Snapmaker U1 drybox reader (ESP32-C3 + PN532).
-
 ## How it finds the spool
 
 The reader looks up the tag's UID in Spoolman's **Card UIDs** custom field (`card_uids`). The paxx12 SpoolLink integration uses this same field, so a tag already linked through SpoolLink or the Filament Manager works here with no extra setup. To link a tag by hand, paste the UID from the serial log (e.g. `048C67B1780000`) into that spool's Card UIDs field. Use uppercase hex with no separators, and separate multiple UIDs with commas.
@@ -21,7 +19,6 @@ Then it sends `PATCH /api/v1/spool/{id}` with `{"location": "<this reader's loca
 
 ## Build and flash
 
-This firmware is custom, so there's no web flasher. Build it with PlatformIO:
 
 1. Install VS Code and its **PlatformIO IDE** extension.
 2. Open this folder in VS Code (File → Open Folder).
