@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Spool Locator Web Flasher</title>
+  <script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 640px; margin: 40px auto; padding: 0 20px; line-height: 1.5; color: #222; }
+    h1 { margin-bottom: 4px; }
+    .sub { color: #666; margin-top: 0; }
+    .card { border: 1px solid #ddd; border-radius: 10px; padding: 16px 20px; margin: 20px 0; }
+    code { background: #f2f2f2; padding: 1px 5px; border-radius: 4px; }
+    esp-web-install-button button { font-size: 16px; padding: 10px 22px; border-radius: 8px; border: 0; background: #1f6feb; color: #fff; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <h1>Spool Locator</h1>
+  <p class="sub">Tap a spool on the reader and Spoolman moves it to this reader's location.</p>
+
+  <div class="card">
+    <esp-web-install-button manifest="manifest.json">
+      <button slot="activate">Connect &amp; Install</button>
+      <span slot="unsupported">This browser can't flash devices. Use Chrome, Edge or Brave on a computer.</span>
+      <span slot="not-allowed">This page must be opened over https.</span>
+    </esp-web-install-button>
+  </div>
+
+  <div class="card">
+    <h3>Flashing</h3>
+    <ol>
+      <li>Plug in the ESP32-C3 with a data-capable USB-C cable.</li>
+      <li>Click <b>Connect &amp; Install</b> and pick the board's serial port.</li>
+      <li>If it isn't detected, unplug it, hold <b>BOOT</b> while plugging it back in, then try again.</li>
+      <li>Wait for flashing to finish, then press <b>RESET</b> (or unplug and replug).</li>
+    </ol>
+    <h3>Setup</h3>
+    <ol>
+      <li>Join the Wi-Fi network <code>Spool-Locator-XXXX</code>.</li>
+      <li>Open <code>http://192.168.4.1</code> if the page doesn't open by itself, then choose <b>Configure WiFi</b>.</li>
+      <li>Enter your Wi-Fi, the Spoolman URL (e.g. <code>http://10.10.10.20:7912</code>) and this reader's location (e.g. <code>Drybox 1</code>).</li>
+    </ol>
+    <p>To change settings later, hold <b>BOOT</b> for 3 seconds while the reader is running.</p>
+  </div>
+</body>
+</html>
