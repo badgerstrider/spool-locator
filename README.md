@@ -1,25 +1,31 @@
 # Spool Locator
 
-When you tap a spool's NFC tag on the reader, Spoolman moves that spool to the reader's location (for example "Drybox 1" or "Shelf A"). Each reader gets its own location, the same way each printer reader gets its own feeder channel.
+Tap a filament spool's NFC tag on the reader, and Spoolman moves that spool to the reader's location (for example "Drybox 1" or "Office Closet"). Put one reader at each storage spot and Spoolman always knows where every spool is.
 
-## How it finds the spool
+It's built from the same hardware as the Snapmaker U1 drybox NFC reader: an ESP32-C3 and a PN532.
 
-**1. Spool ID written on the tag (preferred).** The reader reads the tag's NDEF records and looks for a Spoolman spool ID. Any of these work:
+## 🔌 Web flasher
 
-| Written on the tag | Example |
-|---|---|
-| Spoolman label format (recommended) | `web+spoolman:s-4` |
-| Spoolman spool URL | `http://10.10.12.5:7912/spool/show/4` |
-| Just the number | `4` |
-| JSON field | `{"spool_id": 4}` |
+**[badgerstrider.github.io/spool-locator](https://badgerstrider.github.io/spool-locator/)**
 
-To write one with a phone, open **NFC Tools** → **Write** → **Add a record** → **Text**, enter `web+spoolman:s-4` (with your spool's number), and tap the tag. Use the spool ID shown in Spoolman. If the tag also holds OpenSpool data for the printer, add the text record as an extra record and keep the OpenSpool record first.
+You can flash the reader straight from your browser, with nothing to install.
 
-**2. Tag UID (fallback).** If the tag has no spool ID, the reader looks up its UID in Spoolman's **Card UIDs** custom field (`card_uids`), the same field paxx12 SpoolLink uses. This only works if every tag has a unique UID. Some cheap NTAG clones share one UID, so write spool IDs on those.
+> **Browser support:** use **Chrome, Edge, Brave or Opera on a desktop or laptop computer**. The flasher uses Web Serial, which **Safari, Firefox and phone or tablet browsers don't support**. Use a USB-C cable that carries data, not a charge-only one.
 
-Then it sends `PATCH /api/v1/spool/{id}` with `{"location": "<this reader's location>"}`.
+## Requirements
 
-## Wiring (PN532 switches set to HSU/UART)
+Both of these must be **installed and running** before the reader can do anything:
+
+- **[Spoolman](https://github.com/Donkie/Spoolman)**: the reader looks up spools and updates their location through Spoolman's API. It must be reachable from the reader's Wi-Fi network (default port `7912`).
+- **[paxx12 Extended Firmware](https://github.com/paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware)** on the Snapmaker U1, with the Spoolman integration (SpoolLink) turned on under *Firmware Config → Settings → Snapmaker Components → Spoolman Integration*. This creates the **Card UIDs** field in Spoolman and keeps the printer, Spoolman and your tags in sync.
+
+Hardware for each reader:
+
+- ESP32-C3 board (e.g. ESP32-C3 Super Mini)
+- PN532 NFC module, with its mode switches set to **HSU/UART**
+- NTAG213/215/216 tags on your spools
+
+## Wiring
 
 | PN532 | ESP32-C3 |
 |---|---|
@@ -28,25 +34,43 @@ Then it sends `PATCH /api/v1/spool/{id}` with `{"location": "<this reader's loca
 | VCC | 3V3 |
 | GND | GND |
 
-## Build and flash
+## Setup
 
-
-1. Install VS Code and its **PlatformIO IDE** extension.
-2. Open this folder in VS Code (File → Open Folder).
-3. Plug in the ESP32-C3 and click **Upload** (→) in the PlatformIO toolbar. If the board doesn't show up, hold BOOT while plugging it in, then try again.
-4. Click **Serial Monitor** (plug icon) to watch the log.
-
-Or from a terminal: `pio run -t upload` then `pio device monitor`.
-
-## First-time setup
-
-1. After flashing, join the Wi-Fi network named `Spool-Locator-XXXX`. A setup page should open; if not, go to `http://192.168.4.1`.
-2. Choose **Configure WiFi**, pick your network, and fill in:
-   - **Spoolman URL**: e.g. `http://10.10.10.20:7912`
+1. Flash the reader with the [web flasher](https://badgerstrider.github.io/spool-locator/). If the board isn't detected, unplug it, hold **BOOT** while plugging it back in, then try again. When it finishes, press **RESET**.
+2. On your phone or computer, join the Wi-Fi network named `Spool-Locator-XXXX`. A setup page should open. If it doesn't, go to `http://192.168.4.1`.
+3. Choose **Configure WiFi**, pick your network, and fill in:
+   - **Spoolman URL**: e.g. `http://192.168.1.50:7912`
    - **Location**: the name this reader assigns, e.g. `Drybox 1`
-3. Save. The reader connects and is ready.
+4. Save. The reader connects and is ready.
 
-To change these later, **hold BOOT for 3 seconds** while the reader is running and the setup portal opens again. (Don't hold BOOT while plugging it in, because that puts the chip into flashing mode.)
+To change these settings later, **hold BOOT for 3 seconds** while the reader is running and the setup page opens again. Don't hold BOOT while plugging the board in, because that puts it into flashing mode.
+
+## Tagging your spools
+
+The reader finds the spool in one of two ways.
+
+### 1. Spool ID written on the tag (recommended)
+
+Write the Spoolman spool ID to the tag as an NDEF record. Any of these formats works:
+
+| Written on the tag | Example |
+|---|---|
+| Spoolman label format (recommended) | `web+spoolman:s-4` |
+| Spoolman spool URL | `http://192.168.1.50:7912/spool/show/4` |
+| Just the number | `4` |
+| JSON field | `{"spool_id": 4}` |
+
+**To write a tag with your phone:** open the free **NFC Tools** app → **Write** → **Add a record** → **Text**, enter `web+spoolman:s-4` (with your spool's ID from Spoolman), then tap **Write** and hold the tag to the phone.
+
+**Tags with OpenSpool data for the printer:** a tag can hold both. Keep the OpenSpool record first and add the `web+spoolman:s-N` text record as a second record. The printer reads the OpenSpool data, and the Spool Locator finds the spool ID.
+
+### 2. Tag UID (fallback)
+
+If a tag has no spool ID written on it, the reader looks up the tag's UID in Spoolman's **Card UIDs** field, the same field SpoolLink uses.
+
+> ⚠️ This only works if every tag has a **unique** UID. Some cheap NTAG clones all share the same UID, so every tag would match the same spool. If that happens, write spool IDs on your tags (method 1) and clear the Card UIDs field on the affected spool.
+
+After finding the spool, the reader sends `PATCH /api/v1/spool/{id}` with `{"location": "<this reader's location>"}`.
 
 ## LED
 
@@ -56,23 +80,42 @@ To change these later, **hold BOOT for 3 seconds** while the reader is running a
 | Idle, ready | off | dim green |
 | Looking up a tag | on | blue |
 | Spool moved, or already there | 2 blinks | 2 green blinks |
-| Tag not linked to any spool | 4 fast blinks | 4 yellow blinks |
+| Unknown tag (no matching spool) | 4 fast blinks | 4 yellow blinks |
 | Error (Spoolman unreachable, etc.) | 1 long blink | 1 long red blink |
 
-If your board has a WS2812 RGB LED, set `-D LED_IS_RGB=1` in `platformio.ini`.
+Most ESP32-C3 Super Minis have a plain single-color LED. If your board has a WS2812 RGB LED, set `-D LED_IS_RGB=1` in `platformio.ini` and build from source.
 
-## Serial log examples
+## Troubleshooting with the serial log
+
+Open the flasher page, click **Connect**, and choose **Logs & Console** (or use any Web Serial terminal at 115200 baud).
 
 ```
-[tag] UID=048C67B1780000
-[spoolman] spool #12 moved: "Shelf A" -> "Drybox 1"
+[pn532] found chip PN532, firmware 1.6
+[tag] UID=048C67B1780000 spool ID on tag=4
+[spoolman] spool #4 moved: "Office Closet" -> "Drybox 1"
 ```
-```
-[tag] no spool in Spoolman has card UID 04A1B2C3D4E5F6 (add it to the spool's Card UIDs field)
-```
+
+| Log message | Meaning |
+|---|---|
+| `[pn532] not found` | Check the wiring, and that the PN532 switches are set to HSU/UART. |
+| `tag says spool #N but Spoolman has no such spool` | The ID written on the tag doesn't exist in Spoolman. |
+| `no spool ID on the tag and no spool has card UID …` | Write a spool ID to the tag, or add its UID to the spool's Card UIDs field. |
+| `couldn't read tag contents, hold it still` | The tag moved away mid-read. Hold it on the reader a moment longer. |
+| `GET … failed` | The reader can't reach Spoolman. Check the Spoolman URL and that Spoolman is running. |
 
 ## Notes
 
-- The reader searches up to 1000 spools (archived spools are skipped), the same limit SpoolLink uses.
 - A tag left on the reader is handled once. Lift it and tap again to re-send.
-- If Wi-Fi connects unreliably on a Super Mini, add `WiFi.setTxPower(WIFI_POWER_8_5dBm);` after the connection in `runWifiSetup()`. Some boards have weak antennas.
+- UID lookup searches up to 1000 spools (archived spools are skipped), the same limit SpoolLink uses.
+- If Wi-Fi connects unreliably on a Super Mini, add `WiFi.setTxPower(WIFI_POWER_8_5dBm);` after the connection in `runWifiSetup()` and build from source. Some boards have weak antennas.
+
+## Build from source (optional)
+
+You only need this to change the code. The web flasher is rebuilt automatically every time code is pushed to `main`.
+
+1. Install VS Code and its **PlatformIO IDE** extension.
+2. Open this folder in VS Code (File → Open Folder).
+3. Plug in the ESP32-C3 and click **Upload** (→) in the PlatformIO status bar.
+4. Click **Serial Monitor** (plug icon) to watch the log.
+
+Or from a terminal: `pio run -t upload` then `pio device monitor`.
