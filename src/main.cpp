@@ -37,6 +37,11 @@ constexpr int kBootButtonPin = 9;
 #include <Adafruit_NeoPixel.h>
 #endif
 
+// Passive buzzer, driven through an NPN transistor (see README wiring).
+#ifndef BUZZER_PIN
+#define BUZZER_PIN 1
+#endif
+
 constexpr uint8_t kRemovedAfterMisses = 3;      // empty polls before a tag counts as removed
 constexpr uint32_t kSameTagRetryMs = 60000;     // re-send a tag left on the reader after this long
 constexpr uint32_t kConfigButtonHoldMs = 3000;  // hold BOOT this long to open the setup portal
@@ -47,6 +52,7 @@ constexpr uint16_t kHttpTimeoutMs = 8000;
 struct Settings {
   String spoolmanUrl;  // e.g. http://10.10.10.20:7912
   String location;     // e.g. Drybox 1
+  bool buzzer = true;  // play sounds on scan results
 };
 
 Settings settings;
@@ -73,6 +79,7 @@ void loadSettings() {
   prefs.begin("spoolloc", true);
   settings.spoolmanUrl = prefs.getString("url", "");
   settings.location = prefs.getString("loc", "");
+  settings.buzzer = prefs.getBool("buzz", true);
   prefs.end();
 }
 
@@ -80,6 +87,7 @@ void saveSettings() {
   prefs.begin("spoolloc", false);
   prefs.putString("url", settings.spoolmanUrl);
   prefs.putString("loc", settings.location);
+  prefs.putBool("buzz", settings.buzzer);
   prefs.end();
 }
 
@@ -143,10 +151,83 @@ void ledIdle() {
 #endif
 }
 
-void signalWorking() { ledSet(0, 0, 40); }                          // blue / on
-void signalMoved() { ledBlink(2, 150, 150, 0, 80, 0); }             // 2 blinks, green
-void signalUnknownTag() { ledBlink(4, 80, 80, 80, 60, 0); }         // 4 fast blinks, yellow
-void signalError() { ledBlink(1, 1000, 200, 80, 0, 0); }            // 1 long blink, red
+// ---------------------------------------------------------------- buzzer
+
+void buzzerQuiet() {
+  // Hold the transistor base low between notes so the coil never sits powered.
+  pinMode(BUZZER_PIN, OUTPUT);
+  digitalWrite(BUZZER_PIN, LOW);
+}
+
+void buzzerInit() { buzzerQuiet(); }
+
+// One note: freq in Hz (0 = rest), ms long.
+void note(uint16_t freq, uint16_t ms) {
+  if (freq == 0) {
+    delay(ms);
+    return;
+  }
+  tone(BUZZER_PIN, freq);
+  delay(ms);
+  noTone(BUZZER_PIN);
+  buzzerQuiet();
+}
+
+// Spool checked/moved: a quick rising "check-mark" chirp.
+void soundChecked() {
+  if (!settings.buzzer) return;
+  note(1568, 55);  // G6
+  note(0, 25);
+  note(2093, 150);  // C7
+}
+
+// Unknown tag: crickets. Each chirp is four short ~4.2 kHz pulses, three chirps in a row.
+void soundCrickets() {
+  if (!settings.buzzer) return;
+  for (uint8_t chirp = 0; chirp < 3; ++chirp) {
+    for (uint8_t pulse = 0; pulse < 4; ++pulse) {
+      note(4200, 12);
+      note(0, 14);
+    }
+    note(0, 260);
+  }
+}
+
+// Error: a low two-tone descending "bonk".
+void soundError() {
+  if (!settings.buzzer) return;
+  note(622, 110);  // D#5
+  note(0, 15);
+  note(415, 320);  // G#4
+}
+
+void signalWorking() { ledSet(0, 0, 40); }  // blue / on
+
+void signalMoved() {  // 2 blinks, green
+  ledSet(0, 80, 0);
+  soundChecked();
+  ledOff();
+  delay(150);
+  ledBlink(1, 150, 150, 0, 80, 0);
+}
+
+void signalUnknownTag() {  // crickets, then 4 fast yellow blinks
+  ledSet(80, 60, 0);
+  soundCrickets();
+  ledOff();
+  delay(80);
+  ledBlink(4, 80, 80, 80, 60, 0);
+}
+
+void signalError(bool withSound = true) {  // 1 long red blink
+  ledSet(80, 0, 0);
+  if (withSound) {
+    soundError();
+  }
+  delay(withSound ? 550 : 1000);
+  ledOff();
+  delay(200);
+}
 
 // ---------------------------------------------------------------- Wi-Fi + setup portal
 
@@ -156,15 +237,19 @@ void runWifiSetup(bool forcePortal) {
 
   char urlBuf[100];
   char locBuf[50];
+  char buzzBuf[5];
   strlcpy(urlBuf, settings.spoolmanUrl.c_str(), sizeof(urlBuf));
   strlcpy(locBuf, settings.location.c_str(), sizeof(locBuf));
+  strlcpy(buzzBuf, settings.buzzer ? "on" : "off", sizeof(buzzBuf));
 
   WiFiManagerParameter urlParam("spoolman_url", "Spoolman URL (e.g. http://10.10.10.20:7912)",
                                 urlBuf, sizeof(urlBuf) - 1);
   WiFiManagerParameter locParam("location", "Location for this reader (e.g. Drybox 1)",
                                 locBuf, sizeof(locBuf) - 1);
+  WiFiManagerParameter buzzParam("buzzer", "Buzzer sounds (on / off)", buzzBuf, sizeof(buzzBuf) - 1);
   wm.addParameter(&urlParam);
   wm.addParameter(&locParam);
+  wm.addParameter(&buzzParam);
   wm.setConfigPortalTimeout(300);
 
   const String ap = apName();
@@ -180,9 +265,14 @@ void runWifiSetup(bool forcePortal) {
   const String newUrl = normalizeUrl(urlParam.getValue());
   String newLoc = locParam.getValue();
   newLoc.trim();
-  if (newUrl != settings.spoolmanUrl || newLoc != settings.location) {
+  String buzzText = buzzParam.getValue();
+  buzzText.trim();
+  buzzText.toLowerCase();
+  const bool newBuzzer = !(buzzText == "off" || buzzText == "0" || buzzText == "no" || buzzText == "false");
+  if (newUrl != settings.spoolmanUrl || newLoc != settings.location || newBuzzer != settings.buzzer) {
     settings.spoolmanUrl = newUrl;
     settings.location = newLoc;
+    settings.buzzer = newBuzzer;
     saveSettings();
     Serial.println("[config] settings saved");
   }
@@ -552,12 +642,13 @@ void setup() {
   Serial.println("\n[boot] Spool Locator");
 
   ledInit();
+  buzzerInit();
   pinMode(kBootButtonPin, INPUT_PULLUP);
 
   loadSettings();
   runWifiSetup(false);
-  Serial.printf("[config] spoolman=%s location=\"%s\"\n", settings.spoolmanUrl.c_str(),
-                settings.location.c_str());
+  Serial.printf("[config] spoolman=%s location=\"%s\" buzzer=%s\n", settings.spoolmanUrl.c_str(),
+                settings.location.c_str(), settings.buzzer ? "on" : "off");
 
   pn532Ready = nfc.begin();
   if (!pn532Ready) {
@@ -575,7 +666,7 @@ void loop() {
       lastTry = millis();
       pn532Ready = nfc.begin();
     }
-    signalError();
+    signalError(false);  // LED only: don't beep every second while the reader is missing
     return;
   }
 

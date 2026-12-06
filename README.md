@@ -34,6 +34,29 @@ Hardware for each reader:
 | VCC | 3V3 |
 | GND | GND |
 
+### Buzzer (optional)
+
+A 12 mm **passive** magnetic buzzer plays a sound for each scan result. It draws more current than a GPIO pin should supply, so drive it through an NPN transistor:
+
+| From | To |
+|---|---|
+| ESP32-C3 **GPIO1** | 1 kΩ resistor → transistor **base** |
+| Transistor **base** | 10 kΩ resistor → **GND** (keeps it off while booting) |
+| Transistor **emitter** | **GND** |
+| Transistor **collector** | buzzer **−** |
+| Buzzer **+** | **3V3** (or 5V if your buzzer is rated 5V, for more volume) |
+| 1N4148 diode | across the buzzer: stripe (cathode) to buzzer **+**, other end to buzzer **−** |
+
+Any small NPN transistor works, such as an S8050, 2N2222 or BC547. Check the pin order on its datasheet, because they differ.
+
+| Sound | When |
+|---|---|
+| Rising two-note chirp ✓ | Spool checked or moved |
+| Crickets 🦗 | Unknown tag |
+| Low descending "bonk" | Error |
+
+To turn the sounds off, set **Buzzer sounds** to `off` on the setup page (hold BOOT for 3 seconds to open it).
+
 ## Setup
 
 1. Flash the reader with the [web flasher](https://badgerstrider.github.io/spool-locator/). If the board isn't detected, unplug it, hold **BOOT** while plugging it back in, then try again. When it finishes, press **RESET**.
