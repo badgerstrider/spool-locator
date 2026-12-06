@@ -36,7 +36,16 @@ Hardware for each reader:
 
 ### Buzzer (optional)
 
-A 12 mm **passive** magnetic buzzer plays a sound for each scan result. It draws more current than a GPIO pin should supply, so drive it through an NPN transistor:
+A 12 mm **passive** buzzer plays a sound for each scan result. Make sure it says *passive* (externally driven), not active.
+
+**Piezo buzzer (simplest):** a piezo draws only a few milliamps, so it connects straight to the board:
+
+| Buzzer | ESP32-C3 |
+|---|---|
+| **+** | **GPIO1** (optionally through a 100 Ω resistor) |
+| **−** | **GND** |
+
+**Magnetic buzzer** (louder, lists a coil resistance around 16 Ω or 30–50 mA): it draws more current than a GPIO pin should supply, so drive it through an NPN transistor:
 
 | From | To |
 |---|---|
