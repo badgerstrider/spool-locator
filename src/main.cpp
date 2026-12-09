@@ -64,13 +64,40 @@ String lastUid;
 uint32_t lastUidHandledMs = 0;
 uint8_t missCount = 0;
 
+constexpr uint16_t kSpoolmanDefaultPort = 7912;
+
+// The setup page asks only for Spoolman's IP address (or hostname). Add "http://" and the
+// default port here. A full URL or a different port typed by hand is still accepted as-is.
 String normalizeUrl(String url) {
   url.trim();
   while (url.endsWith("/")) {
     url.remove(url.length() - 1);
   }
-  if (url.length() > 0 && !url.startsWith("http://") && !url.startsWith("https://")) {
+  if (url.length() == 0) {
+    return url;
+  }
+  if (!url.startsWith("http://") && !url.startsWith("https://")) {
     url = "http://" + url;
+  }
+  const int hostStart = url.indexOf("://") + 3;
+  int hostEnd = url.indexOf('/', hostStart);
+  if (hostEnd < 0) {
+    hostEnd = url.length();
+  }
+  if (url.substring(hostStart, hostEnd).indexOf(':') < 0) {  // no port given
+    url = url.substring(0, hostEnd) + ":" + String(kSpoolmanDefaultPort) + url.substring(hostEnd);
+  }
+  return url;
+}
+
+// What the setup page shows: just the address, without "http://" or the default port.
+String spoolmanAddressForDisplay(String url) {
+  if (url.startsWith("http://")) {
+    url = url.substring(7);
+  }
+  const String defaultPort = ":" + String(kSpoolmanDefaultPort);
+  if (url.endsWith(defaultPort)) {
+    url = url.substring(0, url.length() - defaultPort.length());
   }
   return url;
 }
@@ -254,11 +281,11 @@ void runWifiSetup(bool forcePortal) {
   char urlBuf[100];
   char locBuf[50];
   char buzzBuf[5];
-  strlcpy(urlBuf, settings.spoolmanUrl.c_str(), sizeof(urlBuf));
+  strlcpy(urlBuf, spoolmanAddressForDisplay(settings.spoolmanUrl).c_str(), sizeof(urlBuf));
   strlcpy(locBuf, settings.location.c_str(), sizeof(locBuf));
   strlcpy(buzzBuf, settings.buzzer ? "on" : "off", sizeof(buzzBuf));
 
-  WiFiManagerParameter urlParam("spoolman_url", "Spoolman URL (e.g. http://10.10.10.20:7912)",
+  WiFiManagerParameter urlParam("spoolman_url", "Spoolman IP address (e.g. 192.168.1.50)",
                                 urlBuf, sizeof(urlBuf) - 1);
   WiFiManagerParameter locParam("location", "Location for this reader (e.g. Drybox 1)",
                                 locBuf, sizeof(locBuf) - 1);
@@ -302,7 +329,7 @@ void runWifiSetup(bool forcePortal) {
   Serial.printf("[wifi] connected, ip=%s, rssi=%d dBm\n", WiFi.localIP().toString().c_str(), WiFi.RSSI());
 }
 
-// Hold BOOT for 3 s while running to change Wi-Fi, Spoolman URL or location.
+// Hold BOOT for 3 s while running to change Wi-Fi, the Spoolman address or location.
 // (Don't hold it while plugging in: that puts the ESP32-C3 in flashing mode.)
 void checkConfigButton() {
   static uint32_t pressedSince = 0;

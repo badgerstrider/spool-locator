@@ -71,7 +71,7 @@ To turn the sounds off, set **Buzzer sounds** to `off` on the setup page (hold B
 1. Flash the reader with the [web flasher](https://badgerstrider.github.io/spool-locator/). If the board isn't detected, unplug it, hold **BOOT** while plugging it back in, then try again. When it finishes, press **RESET**.
 2. On your phone or computer, join the Wi-Fi network named `Spool-Locator-XXXX`. A setup page should open. If it doesn't, go to `http://192.168.4.1`.
 3. Choose **Configure WiFi**, pick your network, and fill in:
-   - **Spoolman URL**: e.g. `http://192.168.1.50:7912`
+   - **Spoolman IP address**: just the address, e.g. `192.168.1.50`. The reader adds `http://` and Spoolman's default port `7912` itself. If your Spoolman uses a different port, type it as `192.168.1.50:8000`.
    - **Location**: the name this reader assigns, e.g. `Drybox 1`
 4. Save. The reader connects and is ready.
 
@@ -133,7 +133,7 @@ Open the flasher page, click **Connect**, and choose **Logs & Console** (or use 
 | `tag says spool #N but Spoolman has no such spool` | The ID written on the tag doesn't exist in Spoolman. |
 | `no spool ID on the tag and no spool has card UID …` | Write a spool ID to the tag, or add its UID to the spool's Card UIDs field. |
 | `couldn't read tag contents, hold it still` | The tag moved away mid-read. Hold it on the reader a moment longer. |
-| `GET … failed` | The reader can't reach Spoolman. Check the Spoolman URL and that Spoolman is running. |
+| `GET … failed` | The reader can't reach Spoolman. Check the Spoolman IP address and that Spoolman is running. |
 
 ## Notes
 
