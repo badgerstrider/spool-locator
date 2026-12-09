@@ -232,8 +232,24 @@ void signalError(bool withSound = true) {  // 1 long red blink
 // ---------------------------------------------------------------- Wi-Fi + setup portal
 
 // Shows the setup portal when needed (or when forced) and saves the two settings.
+// Many ESP32-C3 Super Mini boards have a poorly matched antenna: at full transmit power the radio
+// browns out or reflects so much that the setup network never appears and joining Wi-Fi fails.
+// Dropping to 8.5 dBm is the widely used fix and is plenty for a reader near the router.
+void applyWifiTxPower() {
+  WiFi.setTxPower(WIFI_POWER_8_5dBm);
+}
+
 void runWifiSetup(bool forcePortal) {
   WiFiManager wm;
+
+  WiFi.mode(WIFI_STA);
+  applyWifiTxPower();
+  // WiFiManager switches the radio into AP mode for the setup portal; set the power again once
+  // that network is up, because a mode change can restore full power.
+  wm.setAPCallback([](WiFiManager*) {
+    applyWifiTxPower();
+    Serial.printf("[wifi] setup network is up at %s\n", WiFi.softAPIP().toString().c_str());
+  });
 
   char urlBuf[100];
   char locBuf[50];
@@ -282,7 +298,8 @@ void runWifiSetup(bool forcePortal) {
     delay(500);
     ESP.restart();
   }
-  Serial.printf("[wifi] connected, ip=%s\n", WiFi.localIP().toString().c_str());
+  applyWifiTxPower();
+  Serial.printf("[wifi] connected, ip=%s, rssi=%d dBm\n", WiFi.localIP().toString().c_str(), WiFi.RSSI());
 }
 
 // Hold BOOT for 3 s while running to change Wi-Fi, Spoolman URL or location.
