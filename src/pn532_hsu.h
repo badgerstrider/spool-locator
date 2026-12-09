@@ -8,7 +8,8 @@ class Pn532Hsu {
   Pn532Hsu(HardwareSerial& serial, int rxPin, int txPin, uint32_t baud = 115200);
 
   // Starts the UART, wakes the PN532 and configures it. Returns false if no PN532 answers.
-  bool begin();
+  // Boot uses the full 10 attempts; later retries use fewer so the reader stays responsive.
+  bool begin(int attempts = 10);
 
   // Reads the PN532 firmware version (IC, version, revision, support bytes).
   bool getFirmwareVersion(uint32_t& version);

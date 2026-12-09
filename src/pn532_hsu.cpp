@@ -14,14 +14,15 @@ constexpr uint8_t kCmdInDataExchange = 0x40;
 Pn532Hsu::Pn532Hsu(HardwareSerial& serial, int rxPin, int txPin, uint32_t baud)
     : serial_(serial), rxPin_(rxPin), txPin_(txPin), baud_(baud) {}
 
-bool Pn532Hsu::begin() {
+bool Pn532Hsu::begin(int attempts) {
+  serial_.end();  // safe if not started; gives a clean UART when retrying
   serial_.begin(baud_, SERIAL_8N1, rxPin_, txPin_);
   // On a cold power-up the PN532 can take a while to come alive and may send stray bytes,
   // so give it time to settle before the first command.
   delay(600);
   drainInput();
 
-  constexpr int kAttempts = 10;
+  const int kAttempts = attempts < 1 ? 1 : attempts;
   for (int attempt = 1; attempt <= kAttempts; ++attempt) {
     // Long wake-up preamble on retries: a PN532 in power-down needs more to wake from HSU.
     wakeup(attempt > 1);

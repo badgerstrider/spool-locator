@@ -15,7 +15,15 @@
 #include <WiFi.h>
 #include <WiFiManager.h>
 
+#include <esp_system.h>
+
 #include "pn532_hsu.h"
+
+// The Spoolman lookups use 2 KB JSON buffers on the stack, on top of HTTPClient and WiFiManager.
+// The default 8 KB loop stack leaves little headroom, and an overflow looks like a random restart.
+#ifdef SET_LOOP_TASK_STACK_SIZE
+SET_LOOP_TASK_STACK_SIZE(16 * 1024);
+#endif
 
 // ---------------------------------------------------------------- pins & tuning
 
@@ -43,7 +51,6 @@ constexpr int kBootButtonPin = 9;
 #endif
 
 constexpr uint8_t kRemovedAfterMisses = 3;      // empty polls before a tag counts as removed
-constexpr uint32_t kSameTagRetryMs = 60000;     // re-send a tag left on the reader after this long
 constexpr uint32_t kConfigButtonHoldMs = 3000;  // hold BOOT this long to open the setup portal
 constexpr uint16_t kHttpTimeoutMs = 8000;
 
@@ -66,7 +73,6 @@ Pn532Hsu nfc(Serial1, kPn532RxPin, kPn532TxPin);
 bool pn532Ready = false;
 
 String lastUid;
-uint32_t lastUidHandledMs = 0;
 uint8_t missCount = 0;
 
 constexpr uint16_t kSpoolmanDefaultPort = 7912;
@@ -320,6 +326,15 @@ void runWifiSetup(bool forcePortal) {
   const String ap = apName();
   const bool needPortal =
       forcePortal || settings.spoolmanUrl.isEmpty() || (settings.location.isEmpty() && !toolheadMode());
+  const bool haveSavedWifi = wm.getWiFiIsSaved();
+  wm.setConnectTimeout(20);
+  wm.setConnectRetries(3);
+  if (!needPortal && haveSavedWifi) {
+    // Already set up: if the router isn't reachable right now (power cut, slow to boot, weak
+    // signal), don't sit in the setup network for 5 minutes. Keep running and keep retrying.
+    // Holding BOOT for 3 s still opens the setup page on purpose.
+    wm.setEnableConfigPortal(false);
+  }
 
   ledSet(40, 0, 0);
   Serial.printf("[wifi] %s (setup network: %s)\n",
@@ -351,10 +366,19 @@ void runWifiSetup(bool forcePortal) {
   }
 
   if (!connected) {
-    Serial.println("[wifi] not connected (portal timed out), restarting");
-    delay(500);
-    ESP.restart();
+    if (needPortal || !haveSavedWifi) {
+      Serial.println("[wifi] not connected (setup timed out), restarting");
+      delay(500);
+      ESP.restart();
+    }
+    Serial.println("[wifi] couldn't join the saved network; running anyway and retrying in the background");
+    WiFi.mode(WIFI_STA);
+    applyWifiTxPower();
+    WiFi.setAutoReconnect(true);
+    WiFi.begin();  // saved credentials
+    return;
   }
+  WiFi.setAutoReconnect(true);
   applyWifiTxPower();
   Serial.printf("[wifi] connected, ip=%s, rssi=%d dBm\n", WiFi.localIP().toString().c_str(), WiFi.RSSI());
 }
@@ -816,6 +840,41 @@ void handleTag(const String& uid, long taggedSpoolId) {
   }
 }
 
+// ---------------------------------------------------------------- restart diagnostics
+
+const char* resetReasonName(int reason) {
+  switch (reason) {
+    case ESP_RST_POWERON: return "power on";
+    case ESP_RST_SW: return "restart by firmware";
+    case ESP_RST_PANIC: return "crash";
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT: return "watchdog (froze)";
+    case ESP_RST_BROWNOUT: return "power dip (brownout)";
+    case ESP_RST_DEEPSLEEP: return "wake from sleep";
+    case ESP_RST_EXT: return "reset button";
+    default: return "unknown";
+  }
+}
+
+// Remembers why the reader restarted, so a reader that misbehaves on a charger can be plugged
+// into a computer afterwards and still show what happened while it was on the charger.
+void logResetReason() {
+  const int now = static_cast<int>(esp_reset_reason());
+  prefs.begin("spoolloc", false);
+  const int previous = prefs.getUChar("rst", 0);
+  uint16_t brownouts = prefs.getUShort("bo", 0);
+  uint16_t crashes = prefs.getUShort("crash", 0);
+  if (now == ESP_RST_BROWNOUT) ++brownouts;
+  if (now == ESP_RST_PANIC || now == ESP_RST_INT_WDT || now == ESP_RST_TASK_WDT || now == ESP_RST_WDT) ++crashes;
+  prefs.putUChar("rst", static_cast<uint8_t>(now));
+  prefs.putUShort("bo", brownouts);
+  prefs.putUShort("crash", crashes);
+  prefs.end();
+  Serial.printf("[boot] started by: %s | previous start: %s | power dips so far: %u | crashes so far: %u\n",
+                resetReasonName(now), resetReasonName(previous), brownouts, crashes);
+}
+
 // ---------------------------------------------------------------- main
 
 void setup() {
@@ -828,6 +887,7 @@ void setup() {
 #endif
   delay(500);
   Serial.println("\n[boot] Spool Locator");
+  logResetReason();
 
   ledInit();
   buzzerInit();
@@ -848,14 +908,42 @@ void setup() {
   ledIdle();
 }
 
+// If Wi-Fi has been down for 30 s, nudge it to reconnect (the radio's own auto-reconnect
+// sometimes gives up after a router restart).
+void checkWifi() {
+  static uint32_t downSince = 0;
+  static bool wasConnected = true;
+  if (WiFi.status() == WL_CONNECTED) {
+    if (!wasConnected) {
+      applyWifiTxPower();
+      Serial.printf("[wifi] reconnected, ip=%s, rssi=%d dBm\n", WiFi.localIP().toString().c_str(), WiFi.RSSI());
+    }
+    wasConnected = true;
+    downSince = 0;
+    return;
+  }
+  if (wasConnected) {
+    Serial.println("[wifi] connection lost");
+    wasConnected = false;
+  }
+  if (downSince == 0) {
+    downSince = millis();
+  } else if (millis() - downSince > 30000) {
+    Serial.println("[wifi] still offline, reconnecting");
+    WiFi.reconnect();
+    downSince = millis();
+  }
+}
+
 void loop() {
   checkConfigButton();
+  checkWifi();
 
   if (!pn532Ready) {
     static uint32_t lastTry = 0;
     if (millis() - lastTry > 5000) {
       lastTry = millis();
-      pn532Ready = nfc.begin();
+      pn532Ready = nfc.begin(3);  // short retry so the button and Wi-Fi stay responsive
     }
     signalError(false);  // LED only: don't beep every second while the reader is missing
     return;
@@ -871,7 +959,7 @@ void loop() {
     if (++silentPolls >= 10) {
       Serial.println("[pn532] stopped answering, restarting it");
       silentPolls = 0;
-      pn532Ready = nfc.begin();
+      pn532Ready = nfc.begin(3);
       return;
     }
   } else {
@@ -881,7 +969,9 @@ void loop() {
   if (gotTag) {
     missCount = 0;
     const String hex = uidToHex(uid, uidLen);
-    const bool sameTagStillThere = hex == lastUid && millis() - lastUidHandledMs < kSameTagRetryMs;
+    // A tag is handled once per tap. One left sitting on the reader isn't sent again until it's
+    // lifted off (missed for a few polls) and tapped again.
+    const bool sameTagStillThere = hex == lastUid;
     if (!sameTagStillThere) {
       static uint8_t ndef[512];
       const int ndefLen = nfc.readNdefMessage(ndef, sizeof(ndef));
@@ -892,7 +982,6 @@ void loop() {
         const long spoolId = ndefLen > 0 ? spoolIdFromNdef(ndef, ndefLen) : -1;
         handleTag(hex, spoolId);
         lastUid = hex;
-        lastUidHandledMs = millis();
       }
     }
   } else if (missCount < kRemovedAfterMisses) {
