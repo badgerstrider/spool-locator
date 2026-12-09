@@ -269,10 +269,10 @@ void signalError(bool withSound = true) {  // 1 long red blink
 // ---------------------------------------------------------------- Wi-Fi + setup portal
 
 // Shows the setup portal when needed (or when forced) and saves the two settings.
-// Full transmit power for the best range. (An 8.5 dBm limit for weak Super Mini antennas was tried
-// and removed at the user's request.)
+// 15 dBm: a middle ground. Full power (19.5 dBm) made boards on USB chargers restart from power
+// dips when Wi-Fi transmits; 8.5 dBm cost too much range.
 void applyWifiTxPower() {
-  WiFi.setTxPower(WIFI_POWER_19_5dBm);
+  WiFi.setTxPower(WIFI_POWER_15dBm);
 }
 
 void runWifiSetup(bool forcePortal) {
@@ -863,7 +863,22 @@ void loop() {
 
   uint8_t uid[10];
   uint8_t uidLen = 0;
-  if (nfc.readPassiveTargetId(uid, uidLen)) {
+  const bool gotTag = nfc.readPassiveTargetId(uid, uidLen);
+
+  // If the PN532 stops answering (for example after a power dip resets it), start it again.
+  static uint8_t silentPolls = 0;
+  if (nfc.lastPollFailed()) {
+    if (++silentPolls >= 10) {
+      Serial.println("[pn532] stopped answering, restarting it");
+      silentPolls = 0;
+      pn532Ready = nfc.begin();
+      return;
+    }
+  } else {
+    silentPolls = 0;
+  }
+
+  if (gotTag) {
     missCount = 0;
     const String hex = uidToHex(uid, uidLen);
     const bool sameTagStillThere = hex == lastUid && millis() - lastUidHandledMs < kSameTagRetryMs;

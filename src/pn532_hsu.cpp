@@ -16,19 +16,26 @@ Pn532Hsu::Pn532Hsu(HardwareSerial& serial, int rxPin, int txPin, uint32_t baud)
 
 bool Pn532Hsu::begin() {
   serial_.begin(baud_, SERIAL_8N1, rxPin_, txPin_);
-  delay(50);
+  // On a cold power-up the PN532 can take a while to come alive and may send stray bytes,
+  // so give it time to settle before the first command.
+  delay(600);
+  drainInput();
 
-  for (int attempt = 0; attempt < 5; ++attempt) {
-    wakeup();
+  constexpr int kAttempts = 10;
+  for (int attempt = 1; attempt <= kAttempts; ++attempt) {
+    // Long wake-up preamble on retries: a PN532 in power-down needs more to wake from HSU.
+    wakeup(attempt > 1);
+    // SAMConfiguration first: the PN532 manual asks for it as the first command after waking.
     uint32_t version = 0;
-    if (getFirmwareVersion(version) && samConfig() && setPassiveRetries()) {
-      Serial.printf("[pn532] found chip PN5%02X, firmware %u.%u\n",
+    if (samConfig() && getFirmwareVersion(version) && setPassiveRetries()) {
+      Serial.printf("[pn532] found chip PN5%02X, firmware %u.%u (attempt %d)\n",
                     (unsigned)((version >> 24) & 0xFF),
                     (unsigned)((version >> 16) & 0xFF),
-                    (unsigned)((version >> 8) & 0xFF));
+                    (unsigned)((version >> 8) & 0xFF), attempt);
       return true;
     }
-    delay(200);
+    Serial.printf("[pn532] no answer (attempt %d of %d)\n", attempt, kAttempts);
+    delay(200 + attempt * 100);  // back off a little more each time
   }
   return false;
 }
@@ -49,6 +56,7 @@ bool Pn532Hsu::readPassiveTargetId(uint8_t* uid, uint8_t& uidLen, uint16_t timeo
   uidLen = 0;
   // 1 target, 106 kbps type A (ISO14443A).
   const uint8_t params[] = {0x01, 0x00};
+  lastPollFailed_ = true;
   if (!sendCommand(kCmdInListPassiveTarget, params, sizeof(params), 500)) {
     return false;
   }
@@ -56,6 +64,10 @@ bool Pn532Hsu::readPassiveTargetId(uint8_t* uid, uint8_t& uidLen, uint16_t timeo
   // NbTg, Tg, SENS_RES(2), SEL_RES, NFCIDLength, NFCID...
   uint8_t buf[20];
   const int n = readResponse(kCmdInListPassiveTarget, buf, sizeof(buf), timeoutMs);
+  if (n < 0) {
+    return false;  // no answer
+  }
+  lastPollFailed_ = false;
   if (n < 1 || buf[0] == 0) {
     return false;  // no card in the field
   }
@@ -143,13 +155,19 @@ int Pn532Hsu::readNdefMessage(uint8_t* out, size_t maxLen) {
   return kNdefNone;
 }
 
-void Pn532Hsu::wakeup() {
-  // HSU wake-up: 0x55 0x55 followed by a long run of zeros.
-  static const uint8_t wake[] = {0x55, 0x55, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-                                 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
-  serial_.write(wake, sizeof(wake));
+void Pn532Hsu::wakeup(bool extended) {
+  // HSU wake-up: 0x55 bytes followed by a long run of zeros.
+  const int count55 = extended ? 12 : 2;
+  for (int i = 0; i < count55; ++i) {
+    serial_.write((uint8_t)0x55);
+  }
+  static const uint8_t zeros[16] = {0};
+  serial_.write(zeros, sizeof(zeros));
+  if (extended) {
+    serial_.write(zeros, sizeof(zeros));
+  }
   serial_.flush();
-  delay(5);
+  delay(extended ? 20 : 5);
   drainInput();
 }
 

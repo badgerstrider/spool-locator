@@ -24,9 +24,13 @@ class Pn532Hsu {
   static constexpr int kNdefReadError = -2;
   int readNdefMessage(uint8_t* out, size_t maxLen);
 
+  // True when the last readPassiveTargetId got no answer from the PN532 at all (as opposed to
+  // "no card"). Used to notice a PN532 that has dropped out, e.g. after a power dip.
+  bool lastPollFailed() const { return lastPollFailed_; }
+
  private:
   bool ntagRead16(uint8_t page, uint8_t* out16);
-  void wakeup();
+  void wakeup(bool extended);
   bool samConfig();
   bool setPassiveRetries();
   bool sendCommand(uint8_t cmd, const uint8_t* data, uint8_t len, uint16_t timeoutMs);
@@ -40,4 +44,5 @@ class Pn532Hsu {
   int rxPin_;
   int txPin_;
   uint32_t baud_;
+  bool lastPollFailed_ = false;
 };
