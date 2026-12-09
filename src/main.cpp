@@ -53,9 +53,14 @@ struct Settings {
   String spoolmanUrl;  // e.g. http://10.10.10.20:7912
   String location;     // e.g. Drybox 1
   bool buzzer = true;  // play sounds on scan results
+  String printerUrl;   // Snapmaker U1 Moonraker, e.g. http://10.10.10.30:7125 (empty = location only)
+  uint8_t toolhead = 0;  // 1..4 = report scanned spools to this U1 toolhead; 0 = off
 };
 
+
 Settings settings;
+
+bool toolheadMode() { return settings.toolhead >= 1 && settings.toolhead <= 4 && !settings.printerUrl.isEmpty(); }
 Preferences prefs;
 Pn532Hsu nfc(Serial1, kPn532RxPin, kPn532TxPin);
 bool pn532Ready = false;
@@ -65,10 +70,11 @@ uint32_t lastUidHandledMs = 0;
 uint8_t missCount = 0;
 
 constexpr uint16_t kSpoolmanDefaultPort = 7912;
+constexpr uint16_t kMoonrakerDefaultPort = 7125;   // the U1's Moonraker API
 
 // The setup page asks only for Spoolman's IP address (or hostname). Add "http://" and the
 // default port here. A full URL or a different port typed by hand is still accepted as-is.
-String normalizeUrl(String url) {
+String normalizeUrl(String url, uint16_t defaultPort = kSpoolmanDefaultPort) {
   url.trim();
   while (url.endsWith("/")) {
     url.remove(url.length() - 1);
@@ -85,17 +91,17 @@ String normalizeUrl(String url) {
     hostEnd = url.length();
   }
   if (url.substring(hostStart, hostEnd).indexOf(':') < 0) {  // no port given
-    url = url.substring(0, hostEnd) + ":" + String(kSpoolmanDefaultPort) + url.substring(hostEnd);
+    url = url.substring(0, hostEnd) + ":" + String(defaultPort) + url.substring(hostEnd);
   }
   return url;
 }
 
 // What the setup page shows: just the address, without "http://" or the default port.
-String spoolmanAddressForDisplay(String url) {
+String spoolmanAddressForDisplay(String url, uint16_t port = kSpoolmanDefaultPort) {
   if (url.startsWith("http://")) {
     url = url.substring(7);
   }
-  const String defaultPort = ":" + String(kSpoolmanDefaultPort);
+  const String defaultPort = ":" + String(port);
   if (url.endsWith(defaultPort)) {
     url = url.substring(0, url.length() - defaultPort.length());
   }
@@ -107,6 +113,8 @@ void loadSettings() {
   settings.spoolmanUrl = prefs.getString("url", "");
   settings.location = prefs.getString("loc", "");
   settings.buzzer = prefs.getBool("buzz", true);
+  settings.printerUrl = prefs.getString("prn", "");
+  settings.toolhead = prefs.getUChar("tool", 0);
   prefs.end();
 }
 
@@ -115,6 +123,8 @@ void saveSettings() {
   prefs.putString("url", settings.spoolmanUrl);
   prefs.putString("loc", settings.location);
   prefs.putBool("buzz", settings.buzzer);
+  prefs.putString("prn", settings.printerUrl);
+  prefs.putUChar("tool", settings.toolhead);
   prefs.end();
 }
 
@@ -281,23 +291,36 @@ void runWifiSetup(bool forcePortal) {
   char urlBuf[100];
   char locBuf[50];
   char buzzBuf[5];
+  char prnBuf[64];
+  char toolBuf[3];
+  strlcpy(prnBuf, spoolmanAddressForDisplay(settings.printerUrl, kMoonrakerDefaultPort).c_str(), sizeof(prnBuf));
+  strlcpy(toolBuf, settings.toolhead ? String(settings.toolhead).c_str() : "", sizeof(toolBuf));
   strlcpy(urlBuf, spoolmanAddressForDisplay(settings.spoolmanUrl).c_str(), sizeof(urlBuf));
   strlcpy(locBuf, settings.location.c_str(), sizeof(locBuf));
   strlcpy(buzzBuf, settings.buzzer ? "on" : "off", sizeof(buzzBuf));
 
   WiFiManagerParameter urlParam("spoolman_url", "Spoolman IP address (e.g. 192.168.1.50)",
                                 urlBuf, sizeof(urlBuf) - 1);
-  WiFiManagerParameter locParam("location", "Location for this reader (e.g. Drybox 1)",
+  WiFiManagerParameter locParam("location", "Location for this reader (e.g. Drybox 1 or U1 Toolhead 2)",
                                 locBuf, sizeof(locBuf) - 1);
   WiFiManagerParameter buzzParam("buzzer", "Buzzer sounds (on / off)", buzzBuf, sizeof(buzzBuf) - 1);
   wm.addParameter(&urlParam);
   wm.addParameter(&locParam);
+  WiFiManagerParameter toolNote("<hr><b>Toolhead reader (optional)</b><br>"
+                                 "Fill these in to load scanned spools onto a Snapmaker U1 toolhead. "
+                                 "Leave blank for a location-only reader.");
+  WiFiManagerParameter prnParam("printer_ip", "Snapmaker U1 IP address (e.g. 192.168.1.60)", prnBuf,
+                                sizeof(prnBuf) - 1);
+  WiFiManagerParameter toolParam("toolhead", "Toolhead number (1-4)", toolBuf, sizeof(toolBuf) - 1);
   wm.addParameter(&buzzParam);
+  wm.addParameter(&toolNote);
+  wm.addParameter(&prnParam);
+  wm.addParameter(&toolParam);
   wm.setConfigPortalTimeout(300);
 
   const String ap = apName();
   const bool needPortal =
-      forcePortal || settings.spoolmanUrl.isEmpty() || settings.location.isEmpty();
+      forcePortal || settings.spoolmanUrl.isEmpty() || (settings.location.isEmpty() && !toolheadMode());
 
   ledSet(40, 0, 0);
   Serial.printf("[wifi] %s (setup network: %s)\n",
@@ -312,10 +335,18 @@ void runWifiSetup(bool forcePortal) {
   buzzText.trim();
   buzzText.toLowerCase();
   const bool newBuzzer = !(buzzText == "off" || buzzText == "0" || buzzText == "no" || buzzText == "false");
-  if (newUrl != settings.spoolmanUrl || newLoc != settings.location || newBuzzer != settings.buzzer) {
+  const String newPrinter = normalizeUrl(prnParam.getValue(), kMoonrakerDefaultPort);
+  String toolText = toolParam.getValue();
+  toolText.trim();
+  long toolNum = toolText.toInt();
+  const uint8_t newTool = (toolNum >= 1 && toolNum <= 4) ? static_cast<uint8_t>(toolNum) : 0;
+  if (newUrl != settings.spoolmanUrl || newLoc != settings.location || newBuzzer != settings.buzzer ||
+      newPrinter != settings.printerUrl || newTool != settings.toolhead) {
     settings.spoolmanUrl = newUrl;
     settings.location = newLoc;
     settings.buzzer = newBuzzer;
+    settings.printerUrl = newPrinter;
+    settings.toolhead = newTool;
     saveSettings();
     Serial.println("[config] settings saved");
   }
@@ -353,6 +384,7 @@ enum class Lookup { Found, NotFound, Error };
 struct SpoolMatch {
   int id = -1;
   String location;
+  String extraJson;   // the spool's Spoolman "extra" fields, kept whole for safe updates
 };
 
 String uidToHex(const uint8_t* uid, uint8_t len) {
@@ -411,7 +443,7 @@ Lookup findSpoolByUid(const String& uid, SpoolMatch& match) {
   StaticJsonDocument<128> filter;
   filter["id"] = true;
   filter["location"] = true;
-  filter["extra"]["card_uids"] = true;
+  filter["extra"] = true;
 
   Lookup result = Lookup::NotFound;
   if (!stream.find("[")) {
@@ -429,7 +461,7 @@ Lookup findSpoolByUid(const String& uid, SpoolMatch& match) {
     return Lookup::NotFound;
   }
 
-  StaticJsonDocument<768> doc;
+  StaticJsonDocument<2048> doc;
   do {
     const DeserializationError err =
         deserializeJson(doc, stream, DeserializationOption::Filter(filter));
@@ -442,6 +474,7 @@ Lookup findSpoolByUid(const String& uid, SpoolMatch& match) {
     if (uids[0] != '\0' && uidListContains(String(uids), uid)) {
       match.id = doc["id"] | -1;
       match.location = String(doc["location"] | "");
+      serializeJson(doc["extra"], match.extraJson);
       result = match.id >= 0 ? Lookup::Found : Lookup::Error;
       break;
     }
@@ -471,10 +504,11 @@ Lookup getSpoolById(long spoolId, SpoolMatch& match) {
     return Lookup::Error;
   }
 
-  StaticJsonDocument<64> filter;
+  StaticJsonDocument<96> filter;
   filter["id"] = true;
   filter["location"] = true;
-  StaticJsonDocument<256> doc;
+  filter["extra"] = true;
+  StaticJsonDocument<2048> doc;
   const DeserializationError err =
       deserializeJson(doc, http.getStream(), DeserializationOption::Filter(filter));
   http.end();
@@ -484,6 +518,7 @@ Lookup getSpoolById(long spoolId, SpoolMatch& match) {
   }
   match.id = doc["id"] | -1;
   match.location = String(doc["location"] | "");
+  serializeJson(doc["extra"], match.extraJson);
   return match.id >= 0 ? Lookup::Found : Lookup::Error;
 }
 
@@ -632,6 +667,95 @@ bool setSpoolLocation(int spoolId) {
   return code == 200;
 }
 
+// ---------------------------------------------------------------- Snapmaker U1 toolhead
+
+// paxx12's SpoolLink finds a toolhead's spool by the card UID it receives, looked up in Spoolman's
+// card_uids field. Tags from the same batch can share a real UID, so each spool gets its own
+// stand-in UID instead: "SL" + 0x00 + the spool ID as 4 bytes (7 bytes, the length of an NTAG UID).
+void spoolUidBytes(long spoolId, uint8_t out[7]) {
+  out[0] = 0x53;  // 'S'
+  out[1] = 0x4C;  // 'L'
+  out[2] = 0x00;
+  out[3] = (spoolId >> 24) & 0xFF;
+  out[4] = (spoolId >> 16) & 0xFF;
+  out[5] = (spoolId >> 8) & 0xFF;
+  out[6] = spoolId & 0xFF;
+}
+
+// Make sure the spool's card_uids lists its stand-in UID, keeping every other extra field as-is.
+bool ensureSpoolUid(const SpoolMatch& match, const String& spoolUid) {
+  DynamicJsonDocument extra(2048);
+  if (match.extraJson.length() > 0 && deserializeJson(extra, match.extraJson)) {
+    Serial.println("[spoolman] couldn't read the spool's extra fields");
+    return false;
+  }
+  if (extra.isNull()) {
+    extra.to<JsonObject>();
+  }
+  String list = String(extra["card_uids"] | "");
+  list.replace("\\", "");
+  list.replace("\"", "");
+  list.trim();
+  if (uidListContains(list, spoolUid)) {
+    return true;  // already linked
+  }
+  list = list.length() > 0 ? list + "," + spoolUid : spoolUid;
+  extra["card_uids"] = "\"" + list + "\"";  // Spoolman stores extra values JSON-encoded
+
+  DynamicJsonDocument body(2304);
+  body["extra"] = extra.as<JsonObject>();
+  String payload;
+  serializeJson(body, payload);
+
+  HTTPClient http;
+  http.setTimeout(kHttpTimeoutMs);
+  const String url = settings.spoolmanUrl + "/api/v1/spool/" + String(match.id);
+  if (!http.begin(url)) {
+    return false;
+  }
+  http.addHeader("Content-Type", "application/json");
+  const int code = http.sendRequest("PATCH", payload);
+  if (code != 200) {
+    Serial.printf("[spoolman] linking UID %s to spool #%d failed: %d %s\n", spoolUid.c_str(), match.id, code,
+                  code > 0 ? http.getString().c_str() : http.errorToString(code).c_str());
+  } else {
+    Serial.printf("[spoolman] linked UID %s to spool #%d for SpoolLink\n", spoolUid.c_str(), match.id);
+  }
+  http.end();
+  return code == 200;
+}
+
+// Tell the U1 that this toolhead now holds the spool (same call the drybox reader makes).
+bool sendToToolhead(const uint8_t uidBytes[7]) {
+  StaticJsonDocument<256> body;
+  body["channel"] = settings.toolhead - 1;  // the printer counts toolheads from 0
+  JsonObject info = body.createNestedObject("info");
+  JsonArray uidArray = info.createNestedArray("CARD_UID");
+  for (int i = 0; i < 7; ++i) {
+    uidArray.add(uidBytes[i]);
+  }
+  info["CARD_TYPE"] = "NTAG";
+  String payload;
+  serializeJson(body, payload);
+
+  HTTPClient http;
+  http.setTimeout(kHttpTimeoutMs);
+  const String url = settings.printerUrl + "/printer/filament_detect/set";
+  if (!http.begin(url)) {
+    return false;
+  }
+  http.addHeader("Content-Type", "application/json");
+  const int code = http.POST(payload);
+  if (code != 200) {
+    Serial.printf("[printer] POST %s failed: %d %s\n", url.c_str(), code,
+                  code > 0 ? http.getString().c_str() : http.errorToString(code).c_str());
+  } else {
+    Serial.printf("[printer] toolhead %u updated: %s\n", settings.toolhead, payload.c_str());
+  }
+  http.end();
+  return code == 200;
+}
+
 void handleTag(const String& uid, long taggedSpoolId) {
   if (taggedSpoolId > 0) {
     Serial.printf("[tag] UID=%s spool ID on tag=%ld\n", uid.c_str(), taggedSpoolId);
@@ -663,15 +787,30 @@ void handleTag(const String& uid, long taggedSpoolId) {
     return;
   }
 
-  if (match.location == settings.location) {
-    Serial.printf("[spoolman] spool #%d is already in \"%s\"\n", match.id, settings.location.c_str());
-    signalMoved();
-    return;
+  bool ok = true;
+
+  if (settings.location.length() > 0) {
+    if (match.location == settings.location) {
+      Serial.printf("[spoolman] spool #%d is already in \"%s\"\n", match.id, settings.location.c_str());
+    } else if (setSpoolLocation(match.id)) {
+      Serial.printf("[spoolman] spool #%d moved: \"%s\" -> \"%s\"\n", match.id,
+                    match.location.c_str(), settings.location.c_str());
+    } else {
+      ok = false;
+    }
   }
 
-  if (setSpoolLocation(match.id)) {
-    Serial.printf("[spoolman] spool #%d moved: \"%s\" -> \"%s\"\n", match.id,
-                  match.location.c_str(), settings.location.c_str());
+  if (toolheadMode()) {
+    uint8_t uidBytes[7];
+    spoolUidBytes(match.id, uidBytes);
+    const String spoolUid = uidToHex(uidBytes, sizeof(uidBytes));
+    // Link first so SpoolLink can resolve the UID the moment the printer receives it.
+    if (!ensureSpoolUid(match, spoolUid) || !sendToToolhead(uidBytes)) {
+      ok = false;
+    }
+  }
+
+  if (ok) {
     signalMoved();
   } else {
     signalError();
@@ -693,6 +832,9 @@ void setup() {
   runWifiSetup(false);
   Serial.printf("[config] spoolman=%s location=\"%s\" buzzer=%s\n", settings.spoolmanUrl.c_str(),
                 settings.location.c_str(), settings.buzzer ? "on" : "off");
+  if (toolheadMode()) {
+    Serial.printf("[config] toolhead reader: U1 %s, toolhead %u\n", settings.printerUrl.c_str(), settings.toolhead);
+  }
 
   pn532Ready = nfc.begin();
   if (!pn532Ready) {

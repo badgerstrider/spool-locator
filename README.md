@@ -77,6 +77,25 @@ To turn the sounds off, set **Buzzer sounds** to `off` on the setup page (hold B
 
 To change these settings later, **hold BOOT for 3 seconds** while the reader is running and the setup page opens again. Don't hold BOOT while plugging the board in, because that puts it into flashing mode.
 
+## Toolhead readers (Snapmaker U1)
+
+A reader can also be set up for one of the U1's four toolheads. Mount one at each spool holder, and when you tap a spool on it, that toolhead loads the spool's filament details from Spoolman.
+
+**Needs:** the paxx12 Extended Firmware with the Spoolman integration (SpoolLink) turned on, and Spoolman.
+
+**Setup:** on the setup page, fill in the optional **Toolhead reader** section:
+- **Snapmaker U1 IP address**: just the address, e.g. `192.168.1.60`. The reader adds Moonraker's port `7125` itself.
+- **Toolhead number**: `1` to `4`.
+- **Location** is optional here. Set it (for example `U1 Toolhead 2`) if you also want Spoolman's location updated; leave it blank for toolhead-only.
+
+**How it works:** SpoolLink finds a toolhead's spool by the card UID the printer receives, looked up in Spoolman's Card UIDs field. Tags from the same batch can share one real UID, so the reader gives every spool its own stand-in UID based on its spool ID (`534C00` followed by the ID in hex, e.g. spool 4 is `534C0000000004`). On each tap it:
+
+1. finds the spool (spool ID written on the tag, or the tag's UID as a fallback),
+2. adds the spool's stand-in UID to its **Card UIDs** in Spoolman if it isn't there yet (other UIDs and fields are kept),
+3. sends that UID to the printer for the chosen toolhead (`POST /printer/filament_detect/set`), and SpoolLink loads the spool's filament details onto it.
+
+The serial log shows `[spoolman] linked UID … to spool #4 for SpoolLink` the first time a spool is used, and `[printer] toolhead 2 updated` on every tap.
+
 ## Tagging your spools
 
 The reader finds the spool in one of two ways.
