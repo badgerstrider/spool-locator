@@ -820,6 +820,12 @@ void handleTag(const String& uid, long taggedSpoolId) {
 
 void setup() {
   Serial.begin(115200);
+#if ARDUINO_USB_CDC_ON_BOOT && ARDUINO_USB_MODE
+  // The log goes out over the USB-C port. With no computer reading it (a phone charger or USB
+  // power brick), each print would otherwise wait for a host that never comes and stall the
+  // reader. Drop log output immediately instead when nobody is listening.
+  Serial.setTxTimeoutMs(0);
+#endif
   delay(500);
   Serial.println("\n[boot] Spool Locator");
 
