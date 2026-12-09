@@ -133,6 +133,9 @@ After finding the spool, the reader sends `PATCH /api/v1/spool/{id}` with `{"loc
 | Spool moved, or already there | 2 blinks | 2 green blinks |
 | Unknown tag (no matching spool) | 4 fast blinks | 4 yellow blinks |
 | Error (Spoolman unreachable, etc.) | 1 long blink | 1 long red blink |
+| Heartbeat: everything reachable (every 60 s) | 3 quick blinks | 3 quick blue blinks |
+
+Every 60 seconds the reader checks that it can reach Spoolman, and the U1 too if it's a toolhead reader. If they all answer, it blinks 3 times quickly. If a reader stops doing its heartbeat blink, something it needs is offline; the log says which.
 
 Most ESP32-C3 Super Minis have a plain single-color LED. If your board has a WS2812 RGB LED, set `-D LED_IS_RGB=1` in `platformio.ini` and build from source.
 
@@ -153,10 +156,13 @@ Open the flasher page, click **Connect**, and choose **Logs & Console** (or use 
 | `no spool ID on the tag and no spool has card UID …` | Write a spool ID to the tag, or add its UID to the spool's Card UIDs field. |
 | `couldn't read tag contents, hold it still` | The tag moved away mid-read. Hold it on the reader a moment longer. |
 | `GET … failed` | The reader can't reach Spoolman. Check the Spoolman IP address and that Spoolman is running. |
+| `[heartbeat] … did not answer` | The 60-second check couldn't reach Spoolman or the U1, so there's no heartbeat blink. |
+| `[retry] spool #N queued` | A tap couldn't get through. The reader retries it every 10 s for 60 s, then plays the success sound if it works. |
 
 ## Notes
 
 - A tag left on the reader is handled once. Lift it and tap again to re-send.
+- If Spoolman or the U1 doesn't answer, the reader keeps the last tap and retries it for 60 seconds. A newer tap replaces it.
 - UID lookup searches up to 1000 spools (archived spools are skipped), the same limit SpoolLink uses.
 - If Wi-Fi connects unreliably on a Super Mini, add `WiFi.setTxPower(WIFI_POWER_8_5dBm);` after the connection in `runWifiSetup()` and build from source. Some boards have weak antennas.
 

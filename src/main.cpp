@@ -779,37 +779,9 @@ bool sendToToolhead(const uint8_t uidBytes[7]) {
   return code == 200;
 }
 
-void handleTag(const String& uid, long taggedSpoolId) {
-  if (taggedSpoolId > 0) {
-    Serial.printf("[tag] UID=%s spool ID on tag=%ld\n", uid.c_str(), taggedSpoolId);
-  } else {
-    Serial.printf("[tag] UID=%s (no spool ID on tag, matching by UID)\n", uid.c_str());
-  }
-  if (WiFi.status() != WL_CONNECTED) {
-    Serial.println("[tag] no Wi-Fi, ignoring");
-    signalError();
-    return;
-  }
-
-  signalWorking();
-  SpoolMatch match;
-  const Lookup result =
-      taggedSpoolId > 0 ? getSpoolById(taggedSpoolId, match) : findSpoolByUid(uid, match);
-
-  if (result == Lookup::Error) {
-    signalError();
-    return;
-  }
-  if (result == Lookup::NotFound) {
-    if (taggedSpoolId > 0) {
-      Serial.printf("[tag] tag says spool #%ld but Spoolman has no such spool\n", taggedSpoolId);
-    } else {
-      Serial.printf("[tag] no spool ID on the tag and no spool has card UID %s\n", uid.c_str());
-    }
-    signalUnknownTag();
-    return;
-  }
-
+// Does the work for one spool: location move and/or toolhead load. Returns false if any step
+// failed (Spoolman or the printer didn't answer).
+bool applySpool(const SpoolMatch& match) {
   bool ok = true;
 
   if (settings.location.length() > 0) {
@@ -832,11 +804,165 @@ void handleTag(const String& uid, long taggedSpoolId) {
       ok = false;
     }
   }
+  return ok;
+}
 
-  if (ok) {
+// ---------------------------------------------------------------- retry queue
+// If Spoolman or the printer doesn't answer, the last tap is kept and retried every 10 s for up
+// to 60 s. Only the newest tap is kept: a new tap replaces it.
+
+constexpr uint32_t kRetryWindowMs = 60000;
+constexpr uint32_t kRetryEveryMs = 10000;
+
+long pendingSpoolId = 0;
+uint32_t pendingSince = 0;
+uint32_t pendingLastTry = 0;
+
+void queueRetry(long spoolId) {
+  if (pendingSpoolId != 0 && pendingSpoolId != spoolId) {
+    Serial.printf("[retry] replacing queued spool #%ld with #%ld\n", pendingSpoolId, spoolId);
+  }
+  pendingSpoolId = spoolId;
+  pendingSince = millis();
+  pendingLastTry = millis();
+  Serial.printf("[retry] spool #%ld queued, will retry for %lu s\n", spoolId,
+                static_cast<unsigned long>(kRetryWindowMs / 1000));
+}
+
+void serviceRetry() {
+  if (pendingSpoolId == 0) {
+    return;
+  }
+  const uint32_t now = millis();
+  if (now - pendingSince > kRetryWindowMs) {
+    Serial.printf("[retry] gave up on spool #%ld after %lu s - tap it again\n", pendingSpoolId,
+                  static_cast<unsigned long>(kRetryWindowMs / 1000));
+    pendingSpoolId = 0;
+    return;
+  }
+  if (now - pendingLastTry < kRetryEveryMs || WiFi.status() != WL_CONNECTED) {
+    return;
+  }
+  pendingLastTry = now;
+  Serial.printf("[retry] trying spool #%ld again\n", pendingSpoolId);
+
+  SpoolMatch match;
+  const Lookup result = getSpoolById(pendingSpoolId, match);
+  if (result == Lookup::Error) {
+    return;  // still can't reach Spoolman, try again later
+  }
+  if (result == Lookup::NotFound) {
+    Serial.printf("[retry] spool #%ld no longer exists, dropping it\n", pendingSpoolId);
+    pendingSpoolId = 0;
+    return;
+  }
+  if (applySpool(match)) {
+    Serial.printf("[retry] spool #%ld went through\n", pendingSpoolId);
+    pendingSpoolId = 0;
+    signalMoved();  // the tap failed earlier, so confirm it now with the success sound
+  }
+}
+
+void handleTag(const String& uid, long taggedSpoolId) {
+  if (taggedSpoolId > 0) {
+    Serial.printf("[tag] UID=%s spool ID on tag=%ld\n", uid.c_str(), taggedSpoolId);
+  } else {
+    Serial.printf("[tag] UID=%s (no spool ID on tag, matching by UID)\n", uid.c_str());
+  }
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.println("[tag] no Wi-Fi right now");
+    signalError();
+    if (taggedSpoolId > 0) {
+      queueRetry(taggedSpoolId);
+    }
+    return;
+  }
+
+  signalWorking();
+  SpoolMatch match;
+  const Lookup result =
+      taggedSpoolId > 0 ? getSpoolById(taggedSpoolId, match) : findSpoolByUid(uid, match);
+
+  if (result == Lookup::Error) {
+    signalError();
+    if (taggedSpoolId > 0) {
+      queueRetry(taggedSpoolId);
+    }
+    return;
+  }
+  if (result == Lookup::NotFound) {
+    if (taggedSpoolId > 0) {
+      Serial.printf("[tag] tag says spool #%ld but Spoolman has no such spool\n", taggedSpoolId);
+    } else {
+      Serial.printf("[tag] no spool ID on the tag and no spool has card UID %s\n", uid.c_str());
+    }
+    signalUnknownTag();
+    return;
+  }
+
+  if (applySpool(match)) {
+    // A newer tap went through, so drop any older one still waiting: retrying it later would
+    // put the wrong spool back on the toolhead.
+    if (pendingSpoolId != 0 && pendingSpoolId != match.id) {
+      Serial.printf("[retry] dropping queued spool #%ld, newer tap went through\n", pendingSpoolId);
+    }
+    pendingSpoolId = 0;
     signalMoved();
   } else {
     signalError();
+    queueRetry(match.id);
+  }
+}
+
+// ---------------------------------------------------------------- connection heartbeat
+// Every 60 s the reader checks it can reach what it talks to: Spoolman always, and the U1 too
+// in toolhead mode. If everything answers, the LED blinks 3 times quickly. No blink means
+// something is unreachable (the log says which).
+
+constexpr uint32_t kHeartbeatEveryMs = 60000;
+constexpr uint32_t kFirstHeartbeatMs = 5000;
+constexpr uint16_t kHeartbeatTimeoutMs = 2500;
+
+bool urlAnswers(const String& url) {
+  HTTPClient http;
+  http.setTimeout(kHeartbeatTimeoutMs);
+  http.setConnectTimeout(kHeartbeatTimeoutMs);
+  if (!http.begin(url)) {
+    return false;
+  }
+  const int code = http.GET();
+  http.end();
+  if (code != 200) {
+    Serial.printf("[heartbeat] %s did not answer: %d %s\n", url.c_str(), code,
+                  code < 0 ? HTTPClient::errorToString(code).c_str() : "");
+  }
+  return code == 200;
+}
+
+void serviceHeartbeat() {
+  static uint32_t nextCheck = kFirstHeartbeatMs;
+  static int lastState = -1;  // -1 unknown, 0 something offline, 1 all online
+  if (static_cast<int32_t>(millis() - nextCheck) < 0) {
+    return;
+  }
+  nextCheck = millis() + kHeartbeatEveryMs;
+  if (WiFi.status() != WL_CONNECTED) {
+    return;  // the LED is already solid on for "no Wi-Fi"
+  }
+
+  bool online = urlAnswers(settings.spoolmanUrl + "/api/v1/info");
+  if (online && toolheadMode()) {
+    online = urlAnswers(settings.printerUrl + "/server/info");
+  }
+
+  if (online != (lastState == 1)) {
+    Serial.printf("[heartbeat] %s\n", online ? (toolheadMode() ? "Spoolman and U1 online" : "Spoolman online")
+                                             : "connection problem - no heartbeat blink until it's back");
+  }
+  lastState = online ? 1 : 0;
+  if (online) {
+    ledBlink(3, 60, 90, 0, 0, 60);
+    ledIdle();
   }
 }
 
@@ -938,6 +1064,8 @@ void checkWifi() {
 void loop() {
   checkConfigButton();
   checkWifi();
+  serviceHeartbeat();
+  serviceRetry();
 
   if (!pn532Ready) {
     static uint32_t lastTry = 0;
