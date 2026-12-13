@@ -46,4 +46,5 @@ class Pn532Hsu {
   int txPin_;
   uint32_t baud_;
   bool lastPollFailed_ = false;
+  bool uartStarted_ = false;
 };

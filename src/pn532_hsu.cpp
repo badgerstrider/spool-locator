@@ -15,20 +15,22 @@ Pn532Hsu::Pn532Hsu(HardwareSerial& serial, int rxPin, int txPin, uint32_t baud)
     : serial_(serial), rxPin_(rxPin), txPin_(txPin), baud_(baud) {}
 
 bool Pn532Hsu::begin(int attempts) {
-  serial_.end();  // safe if not started; gives a clean UART when retrying
-  serial_.begin(baud_, SERIAL_8N1, rxPin_, txPin_);
-  // On a cold power-up the PN532 can take a while to come alive and may send stray bytes,
-  // so give it time to settle before the first command.
-  delay(600);
+  // Start the UART once and leave it running. Stopping and restarting it (end() + begin())
+  // is unreliable on the ESP32-C3 and left the PN532 unreachable.
+  if (!uartStarted_) {
+    serial_.begin(baud_, SERIAL_8N1, rxPin_, txPin_);
+    uartStarted_ = true;
+    delay(50);
+  }
   drainInput();
 
   const int kAttempts = attempts < 1 ? 1 : attempts;
   for (int attempt = 1; attempt <= kAttempts; ++attempt) {
-    // Long wake-up preamble on retries: a PN532 in power-down needs more to wake from HSU.
-    wakeup(attempt > 1);
-    // SAMConfiguration first: the PN532 manual asks for it as the first command after waking.
+    // Same wake-up and command order as the version that has always worked: the standard
+    // preamble first, a longer one only on later attempts (for a PN532 that's gone to sleep).
+    wakeup(attempt > 2);
     uint32_t version = 0;
-    if (samConfig() && getFirmwareVersion(version) && setPassiveRetries()) {
+    if (getFirmwareVersion(version) && samConfig() && setPassiveRetries()) {
       Serial.printf("[pn532] found chip PN5%02X, firmware %u.%u (attempt %d)\n",
                     (unsigned)((version >> 24) & 0xFF),
                     (unsigned)((version >> 16) & 0xFF),
@@ -36,7 +38,7 @@ bool Pn532Hsu::begin(int attempts) {
       return true;
     }
     Serial.printf("[pn532] no answer (attempt %d of %d)\n", attempt, kAttempts);
-    delay(200 + attempt * 100);  // back off a little more each time
+    delay(200);
   }
   return false;
 }
@@ -157,18 +159,17 @@ int Pn532Hsu::readNdefMessage(uint8_t* out, size_t maxLen) {
 }
 
 void Pn532Hsu::wakeup(bool extended) {
-  // HSU wake-up: 0x55 bytes followed by a long run of zeros.
-  const int count55 = extended ? 12 : 2;
-  for (int i = 0; i < count55; ++i) {
-    serial_.write((uint8_t)0x55);
-  }
-  static const uint8_t zeros[16] = {0};
-  serial_.write(zeros, sizeof(zeros));
+  // HSU wake-up: 0x55 0x55 followed by a long run of zeros, sent as one write.
+  static const uint8_t wake[] = {0x55, 0x55, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                                 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
   if (extended) {
-    serial_.write(zeros, sizeof(zeros));
+    // Longer preamble for a PN532 in power-down.
+    static const uint8_t pre[] = {0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55};
+    serial_.write(pre, sizeof(pre));
   }
+  serial_.write(wake, sizeof(wake));
   serial_.flush();
-  delay(extended ? 20 : 5);
+  delay(5);
   drainInput();
 }
 
