@@ -69,7 +69,8 @@ Settings settings;
 
 bool toolheadMode() { return settings.toolhead >= 1 && settings.toolhead <= 4 && !settings.printerUrl.isEmpty(); }
 Preferences prefs;
-Pn532Hsu nfc(Serial1, kPn532RxPin, kPn532TxPin);
+HardwareSerial pn532Serial(1);  // its own UART1 object, as the drybox reader uses
+Pn532Hsu nfc(pn532Serial, kPn532RxPin, kPn532TxPin);
 bool pn532Ready = false;
 
 String lastUid;

@@ -2,7 +2,7 @@
 
 #include <Arduino.h>
 
-// Minimal PN532 driver for HSU (UART) mode: just enough to read card UIDs.
+// Minimal PN532 driver for HSU (UART) mode: card UIDs and NTAG NDEF reads.
 class Pn532Hsu {
  public:
   Pn532Hsu(HardwareSerial& serial, int rxPin, int txPin, uint32_t baud = 115200);
@@ -31,17 +31,17 @@ class Pn532Hsu {
 
  private:
   bool ntagRead16(uint8_t page, uint8_t* out16);
-  bool tryConnect(int attempts);
-  void lineCheck();
-  void rawProbe(const char* label);
-  void wakeup(bool extended);
   bool samConfig();
   bool setPassiveRetries();
-  bool sendCommand(uint8_t cmd, const uint8_t* data, uint8_t len, uint16_t timeoutMs);
+  void restartUart();
+  void sendWakeSequence();
+  void wakeup(bool extended);
+  void sendFrame(uint8_t cmd, const uint8_t* data, uint8_t len);
+  bool readAck();
   int readResponse(uint8_t cmd, uint8_t* buf, uint8_t bufLen, uint16_t timeoutMs);
-  bool waitStartCode(uint16_t timeoutMs);
-  bool readAck(uint16_t timeoutMs);
-  int readByte(uint16_t timeoutMs);
+  int exchange(uint8_t cmd, const uint8_t* data, uint8_t len, uint8_t* buf, uint8_t bufLen,
+               uint16_t timeoutMs);
+  int readBytes(uint8_t* buf, size_t len, uint16_t timeoutMs);
   void drainInput();
 
   HardwareSerial& serial_;
@@ -50,5 +50,5 @@ class Pn532Hsu {
   uint32_t baud_;
   bool lastPollFailed_ = false;
   bool uartStarted_ = false;
-  bool triedSwap_ = false;
+  bool trace_ = false;
 };
