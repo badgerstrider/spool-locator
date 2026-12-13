@@ -237,17 +237,16 @@ int Pn532Hsu::readNdefMessage(uint8_t* out, size_t maxLen) {
 }
 
 void Pn532Hsu::wakeup(bool extended) {
-  // HSU wake-up: 0x55 0x55 then a few zeros (the sequence the drybox reader uses). A longer
-  // run of 0x55 first on later attempts, for a PN532 in power-down.
+  // HSU wake-up: 0x55 0x55 then a few zeros, followed IMMEDIATELY by the first command frame
+  // (the caller sends it next). A PN532 coming out of power-down only stays awake if a command
+  // follows straight away; pausing here, even 5-10 ms, let it fall back asleep, so a reader
+  // fresh from power-up never answered. A longer run of 0x55 first on later attempts.
   if (extended) {
     static const uint8_t pre[] = {0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55};
     serial_.write(pre, sizeof(pre));
   }
   static const uint8_t wake[] = {0x55, 0x55, 0x00, 0x00, 0x00};
   serial_.write(wake, sizeof(wake));
-  serial_.flush();
-  delay(10);
-  drainInput();
 }
 
 bool Pn532Hsu::samConfig() {
