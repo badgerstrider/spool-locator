@@ -1,5 +1,7 @@
 #include "pn532_hsu.h"
 
+#include <utility>
+
 namespace {
 constexpr uint8_t kHostToPn532 = 0xD4;
 constexpr uint8_t kPn532ToHost = 0xD5;
@@ -17,8 +19,16 @@ Pn532Hsu::Pn532Hsu(HardwareSerial& serial, int rxPin, int txPin, uint32_t baud)
 bool Pn532Hsu::tryConnect(int attempts) {
   const int kAttempts = attempts < 1 ? 1 : attempts;
   for (int attempt = 1; attempt <= kAttempts; ++attempt) {
-    // Standard wake-up preamble first, a longer one on later attempts (for a sleeping PN532).
-    wakeup(attempt > 2);
+    // Same per-attempt sequence as the drybox reader firmware, which works on this hardware:
+    // restart the UART, send the short wake-up preamble, then ask for the firmware version.
+    if (attempt > 1) {
+      serial_.end();
+      delay(5);
+      serial_.begin(baud_, SERIAL_8N1, rxPin_, txPin_);
+      delay(5);
+    }
+    drainInput();
+    wakeup(attempt > 3);
     uint32_t version = 0;
     if (getFirmwareVersion(version) && samConfig() && setPassiveRetries()) {
       Serial.printf("[pn532] found chip PN5%02X, firmware %u.%u (attempt %d)\n",
@@ -28,7 +38,7 @@ bool Pn532Hsu::tryConnect(int attempts) {
       return true;
     }
     Serial.printf("[pn532] no answer (attempt %d of %d)\n", attempt, kAttempts);
-    delay(200);
+    delay(300);
   }
   return false;
 }
@@ -78,7 +88,7 @@ bool Pn532Hsu::begin(int attempts) {
     lineCheck();
     serial_.begin(baud_, SERIAL_8N1, rxPin_, txPin_);
     uartStarted_ = true;
-    delay(50);
+    delay(250);  // let the PN532 finish starting up
   }
   drainInput();
 
@@ -93,27 +103,30 @@ bool Pn532Hsu::begin(int attempts) {
   triedSwap_ = true;
   rawProbe("as wired");
   Serial.println("[pn532] trying with TX and RX swapped...");
-  serial_.setPins(txPin_, rxPin_);
-  drainInput();
+  std::swap(rxPin_, txPin_);
+  serial_.end();
+  delay(5);
+  serial_.begin(baud_, SERIAL_8N1, rxPin_, txPin_);
+  delay(5);
   if (tryConnect(3)) {
-    const int oldRx = rxPin_;
-    rxPin_ = txPin_;
-    txPin_ = oldRx;
     Serial.println("[pn532] works with TX/RX swapped: this board's TX/RX are the other way round. "
                    "The reader will keep using the swapped pins, no rewiring needed.");
     return true;
   }
   rawProbe("swapped");
-  serial_.setPins(rxPin_, txPin_);
+  std::swap(rxPin_, txPin_);
+  serial_.end();
+  delay(5);
+  serial_.begin(baud_, SERIAL_8N1, rxPin_, txPin_);
   return false;
 }
 
 bool Pn532Hsu::getFirmwareVersion(uint32_t& version) {
-  if (!sendCommand(kCmdGetFirmwareVersion, nullptr, 0, 500)) {
+  if (!sendCommand(kCmdGetFirmwareVersion, nullptr, 0, 1000)) {
     return false;
   }
   uint8_t buf[4];
-  if (readResponse(kCmdGetFirmwareVersion, buf, sizeof(buf), 500) != 4) {
+  if (readResponse(kCmdGetFirmwareVersion, buf, sizeof(buf), 1000) != 4) {
     return false;
   }
   version = ((uint32_t)buf[0] << 24) | ((uint32_t)buf[1] << 16) | ((uint32_t)buf[2] << 8) | buf[3];
@@ -224,17 +237,16 @@ int Pn532Hsu::readNdefMessage(uint8_t* out, size_t maxLen) {
 }
 
 void Pn532Hsu::wakeup(bool extended) {
-  // HSU wake-up: 0x55 0x55 followed by a long run of zeros, sent as one write.
-  static const uint8_t wake[] = {0x55, 0x55, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-                                 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+  // HSU wake-up: 0x55 0x55 then a few zeros (the sequence the drybox reader uses). A longer
+  // run of 0x55 first on later attempts, for a PN532 in power-down.
   if (extended) {
-    // Longer preamble for a PN532 in power-down.
     static const uint8_t pre[] = {0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55};
     serial_.write(pre, sizeof(pre));
   }
+  static const uint8_t wake[] = {0x55, 0x55, 0x00, 0x00, 0x00};
   serial_.write(wake, sizeof(wake));
   serial_.flush();
-  delay(5);
+  delay(10);
   drainInput();
 }
 

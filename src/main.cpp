@@ -329,6 +329,9 @@ void runWifiSetup(bool forcePortal) {
   const bool haveSavedWifi = wm.getWiFiIsSaved();
   wm.setConnectTimeout(20);
   wm.setConnectRetries(3);
+  // Disconnect before each try. Without this, a retry fires while the previous attempt is still
+  // running ("sta is connecting, cannot set config") and all 3 tries fail within a second.
+  wm.setCleanConnect(true);
   if (!needPortal && haveSavedWifi) {
     // Already set up: if the router isn't reachable right now (power cut, slow to boot, weak
     // signal), don't sit in the setup network for 5 minutes. Keep running and keep retrying.
