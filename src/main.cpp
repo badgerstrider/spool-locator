@@ -1020,6 +1020,14 @@ void setup() {
   pinMode(kBootButtonPin, INPUT_PULLUP);
 
   loadSettings();
+
+  // Start the PN532 right after power-up, before Wi-Fi, the same order as the drybox reader
+  // firmware that works on this hardware. Waiting until after the Wi-Fi setup left it silent.
+  pn532Ready = nfc.begin();
+  if (!pn532Ready) {
+    Serial.println("[pn532] not found - check wiring and that the switches are set to HSU/UART");
+  }
+
   runWifiSetup(false);
   Serial.printf("[config] spoolman=%s location=\"%s\" buzzer=%s\n", settings.spoolmanUrl.c_str(),
                 settings.location.c_str(), settings.buzzer ? "on" : "off");
@@ -1027,10 +1035,6 @@ void setup() {
     Serial.printf("[config] toolhead reader: U1 %s, toolhead %u\n", settings.printerUrl.c_str(), settings.toolhead);
   }
 
-  pn532Ready = nfc.begin();
-  if (!pn532Ready) {
-    Serial.println("[pn532] not found - check wiring and that the switches are set to HSU/UART");
-  }
   ledIdle();
 }
 
