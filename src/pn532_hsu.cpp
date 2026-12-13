@@ -14,20 +14,10 @@ constexpr uint8_t kCmdInDataExchange = 0x40;
 Pn532Hsu::Pn532Hsu(HardwareSerial& serial, int rxPin, int txPin, uint32_t baud)
     : serial_(serial), rxPin_(rxPin), txPin_(txPin), baud_(baud) {}
 
-bool Pn532Hsu::begin(int attempts) {
-  // Start the UART once and leave it running. Stopping and restarting it (end() + begin())
-  // is unreliable on the ESP32-C3 and left the PN532 unreachable.
-  if (!uartStarted_) {
-    serial_.begin(baud_, SERIAL_8N1, rxPin_, txPin_);
-    uartStarted_ = true;
-    delay(50);
-  }
-  drainInput();
-
+bool Pn532Hsu::tryConnect(int attempts) {
   const int kAttempts = attempts < 1 ? 1 : attempts;
   for (int attempt = 1; attempt <= kAttempts; ++attempt) {
-    // Same wake-up and command order as the version that has always worked: the standard
-    // preamble first, a longer one only on later attempts (for a PN532 that's gone to sleep).
+    // Standard wake-up preamble first, a longer one on later attempts (for a sleeping PN532).
     wakeup(attempt > 2);
     uint32_t version = 0;
     if (getFirmwareVersion(version) && samConfig() && setPassiveRetries()) {
@@ -40,6 +30,81 @@ bool Pn532Hsu::begin(int attempts) {
     Serial.printf("[pn532] no answer (attempt %d of %d)\n", attempt, kAttempts);
     delay(200);
   }
+  return false;
+}
+
+// Reports whether anything is holding each signal wire high. An idle UART line sits high, so a
+// powered PN532 in HSU mode holds the ESP's RX pin (its TX) high. LOW means nothing is driving it.
+void Pn532Hsu::lineCheck() {
+  pinMode(rxPin_, INPUT_PULLDOWN);
+  pinMode(txPin_, INPUT_PULLDOWN);
+  delay(5);
+  const int rx = digitalRead(rxPin_);
+  const int tx = digitalRead(txPin_);
+  Serial.printf("[pn532] line check: GPIO%d (from PN532 TX/SDA) reads %s, GPIO%d (to PN532 RX/SCL) reads %s\n",
+                rxPin_, rx ? "HIGH" : "LOW", txPin_, tx ? "HIGH" : "LOW");
+  if (!rx) {
+    Serial.printf("[pn532]   GPIO%d is LOW: nothing is driving it. Check that wire's joints at both ends,\n"
+                  "[pn532]   that the PN532 is powered, and that its switches are on HSU.\n", rxPin_);
+  }
+}
+
+// Sends one GetFirmwareVersion frame and prints whatever bytes come back, so the log shows
+// whether the PN532 is silent, sending garbage, or answering.
+void Pn532Hsu::rawProbe(const char* label) {
+  wakeup(true);
+  drainInput();
+  static const uint8_t frame[] = {0x00, 0x00, 0xFF, 0x02, 0xFE, 0xD4, 0x02, 0x2A, 0x00};
+  serial_.write(frame, sizeof(frame));
+  serial_.flush();
+  uint8_t got[24];
+  int n = 0;
+  const uint32_t start = millis();
+  while (millis() - start < 300 && n < (int)sizeof(got)) {
+    if (serial_.available()) {
+      got[n++] = (uint8_t)serial_.read();
+    }
+  }
+  Serial.printf("[pn532] raw test (%s): %d byte%s back", label, n, n == 1 ? "" : "s");
+  for (int i = 0; i < n; ++i) {
+    Serial.printf(" %02X", got[i]);
+  }
+  Serial.println(n == 0 ? " - the PN532 sent nothing" : "");
+}
+
+bool Pn532Hsu::begin(int attempts) {
+  // Start the UART once and leave it running; later retries reuse it.
+  if (!uartStarted_) {
+    lineCheck();
+    serial_.begin(baud_, SERIAL_8N1, rxPin_, txPin_);
+    uartStarted_ = true;
+    delay(50);
+  }
+  drainInput();
+
+  if (tryConnect(attempts)) {
+    return true;
+  }
+  if (attempts < 10 || triedSwap_) {
+    return false;  // quick retries from the main loop: no diagnostics each time
+  }
+
+  // Boot only: work out why, and check whether the TX/RX wires are simply crossed the other way.
+  triedSwap_ = true;
+  rawProbe("as wired");
+  Serial.println("[pn532] trying with TX and RX swapped...");
+  serial_.setPins(txPin_, rxPin_);
+  drainInput();
+  if (tryConnect(3)) {
+    const int oldRx = rxPin_;
+    rxPin_ = txPin_;
+    txPin_ = oldRx;
+    Serial.println("[pn532] works with TX/RX swapped: this board's TX/RX are the other way round. "
+                   "The reader will keep using the swapped pins, no rewiring needed.");
+    return true;
+  }
+  rawProbe("swapped");
+  serial_.setPins(rxPin_, txPin_);
   return false;
 }
 

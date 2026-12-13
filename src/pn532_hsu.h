@@ -31,6 +31,9 @@ class Pn532Hsu {
 
  private:
   bool ntagRead16(uint8_t page, uint8_t* out16);
+  bool tryConnect(int attempts);
+  void lineCheck();
+  void rawProbe(const char* label);
   void wakeup(bool extended);
   bool samConfig();
   bool setPassiveRetries();
@@ -47,4 +50,5 @@ class Pn532Hsu {
   uint32_t baud_;
   bool lastPollFailed_ = false;
   bool uartStarted_ = false;
+  bool triedSwap_ = false;
 };
