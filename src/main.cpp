@@ -282,6 +282,60 @@ void applyWifiTxPower() {
   WiFi.setTxPower(WIFI_POWER_15dBm);
 }
 
+// Logs why the router turned the reader away, so a failing reader says what's wrong.
+const char* wifiReasonText(uint8_t reason) {
+  switch (reason) {
+    case 2: return "authentication expired";
+    case 4: return "router stopped responding";
+    case 8: return "left the network";
+    case 15: return "wrong Wi-Fi password (4-way handshake timeout)";
+    case 200: return "signal lost";
+    case 201: return "network not found (name wrong, out of range, or 5 GHz only)";
+    case 202: return "authentication failed (wrong password?)";
+    case 203: return "router rejected the connection";
+    case 204: return "handshake timeout (wrong password?)";
+    case 205: return "connection failed";
+    default: return "";
+  }
+}
+
+void installWifiLogger() {
+  WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) {
+    static uint8_t lastReason = 0;
+    static uint32_t lastLogMs = 0;
+    const uint8_t reason = info.wifi_sta_disconnected.reason;
+    if (reason == lastReason && millis() - lastLogMs < 10000) {
+      return;  // don't flood the log while it keeps retrying
+    }
+    lastReason = reason;
+    lastLogMs = millis();
+    Serial.printf("[wifi] router turned us away: reason %u %s\n", reason, wifiReasonText(reason));
+  }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+}
+
+// Joins the saved Wi-Fi network and waits up to timeoutMs. We do this ourselves rather than
+// through WiFiManager: on this ESP32 core its connect check reports "failed" within a second
+// while the reader is still joining, then its retries collide ("sta is connecting").
+bool joinSavedWifi(uint32_t timeoutMs) {
+  WiFi.scanDelete();
+  WiFi.mode(WIFI_STA);
+  applyWifiTxPower();
+  if (WiFi.status() != WL_CONNECTED) {
+    WiFi.disconnect(false, false);  // stop any half-finished attempt first
+    delay(300);
+    WiFi.begin();  // saved credentials
+  }
+  const uint32_t start = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - start < timeoutMs) {
+    delay(200);
+  }
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.printf("[wifi] couldn't join \"%s\" within %lu s (status %d)\n", WiFi.SSID().c_str(),
+                  static_cast<unsigned long>(timeoutMs / 1000), static_cast<int>(WiFi.status()));
+  }
+  return WiFi.status() == WL_CONNECTED;
+}
+
 void runWifiSetup(bool forcePortal) {
   WiFiManager wm;
 
@@ -345,9 +399,14 @@ void runWifiSetup(bool forcePortal) {
 
   ledSet(40, 0, 0);
   Serial.printf("[wifi] %s (setup network: %s)\n",
-                needPortal ? "opening setup portal" : "connecting", ap.c_str());
+                (needPortal || !haveSavedWifi) ? "opening setup portal" : "connecting", ap.c_str());
 
-  bool connected = needPortal ? wm.startConfigPortal(ap.c_str()) : wm.autoConnect(ap.c_str());
+  bool connected = false;
+  if (needPortal || !haveSavedWifi) {
+    connected = wm.startConfigPortal(ap.c_str());
+  } else {
+    connected = joinSavedWifi(20000);
+  }
 
   const String newUrl = normalizeUrl(urlParam.getValue());
   String newLoc = locParam.getValue();
@@ -372,17 +431,10 @@ void runWifiSetup(bool forcePortal) {
     Serial.println("[config] settings saved");
   }
 
-  if (!connected && wm.getWiFiIsSaved()) {
+  if (!connected && (needPortal || !haveSavedWifi) && wm.getWiFiIsSaved()) {
+    // The setup page was saved but WiFiManager gave up early: check for ourselves.
     Serial.println("[wifi] checking the connection directly (up to 20 s)");
-    WiFi.scanDelete();
-    WiFi.mode(WIFI_STA);
-    applyWifiTxPower();
-    WiFi.begin();  // the Wi-Fi details just saved from the setup page
-    const uint32_t start = millis();
-    while (WiFi.status() != WL_CONNECTED && millis() - start < 20000) {
-      delay(200);
-    }
-    connected = WiFi.status() == WL_CONNECTED;
+    connected = joinSavedWifi(20000);
   }
 
   if (!connected) {
@@ -1040,6 +1092,7 @@ void setup() {
   pinMode(kBootButtonPin, INPUT_PULLUP);
 
   loadSettings();
+  installWifiLogger();
 
   // Start the PN532 right after power-up, before Wi-Fi, the same order as the drybox reader
   // firmware that works on this hardware. Waiting until after the Wi-Fi setup left it silent.
