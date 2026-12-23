@@ -330,9 +330,12 @@ void runWifiSetup(bool forcePortal) {
   const bool haveSavedWifi = wm.getWiFiIsSaved();
   wm.setConnectTimeout(20);
   wm.setConnectRetries(3);
-  // Disconnect before each try. Without this, a retry fires while the previous attempt is still
-  // running ("sta is connecting, cannot set config") and all 3 tries fail within a second.
-  wm.setCleanConnect(true);
+  // After the setup page is saved, come back to us even if WiFiManager thinks the connection
+  // failed, instead of wiping the new Wi-Fi details and staying in the setup network. On this
+  // ESP32 core its connect check gives up within a second (it reads a leftover status from the
+  // network scan the page just ran) while the reader is actually still joining. We check the
+  // connection ourselves below.
+  wm.setBreakAfterConfig(true);
   if (!needPortal && haveSavedWifi) {
     // Already set up: if the router isn't reachable right now (power cut, slow to boot, weak
     // signal), don't sit in the setup network for 5 minutes. Keep running and keep retrying.
@@ -344,7 +347,7 @@ void runWifiSetup(bool forcePortal) {
   Serial.printf("[wifi] %s (setup network: %s)\n",
                 needPortal ? "opening setup portal" : "connecting", ap.c_str());
 
-  const bool connected = needPortal ? wm.startConfigPortal(ap.c_str()) : wm.autoConnect(ap.c_str());
+  bool connected = needPortal ? wm.startConfigPortal(ap.c_str()) : wm.autoConnect(ap.c_str());
 
   const String newUrl = normalizeUrl(urlParam.getValue());
   String newLoc = locParam.getValue();
@@ -367,6 +370,19 @@ void runWifiSetup(bool forcePortal) {
     settings.toolhead = newTool;
     saveSettings();
     Serial.println("[config] settings saved");
+  }
+
+  if (!connected && wm.getWiFiIsSaved()) {
+    Serial.println("[wifi] checking the connection directly (up to 20 s)");
+    WiFi.scanDelete();
+    WiFi.mode(WIFI_STA);
+    applyWifiTxPower();
+    WiFi.begin();  // the Wi-Fi details just saved from the setup page
+    const uint32_t start = millis();
+    while (WiFi.status() != WL_CONNECTED && millis() - start < 20000) {
+      delay(200);
+    }
+    connected = WiFi.status() == WL_CONNECTED;
   }
 
   if (!connected) {
